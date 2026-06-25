@@ -50,8 +50,23 @@ public sealed record RepoSummary(
     int MaxCyclomatic,
     int MaxCognitive);
 
-public sealed record AnalysisResult(
+/// <summary>
+/// Pre-sorted "worst offender" method tables for the console report. The full per-method list is
+/// never materialized in memory — it is streamed straight to JSON output as it is computed — so the
+/// console path keeps only these bounded top-N slices.
+/// </summary>
+public sealed record OffenderTables(
+    IReadOnlyList<MethodMetric> ByCyclomatic,
+    IReadOnlyList<MethodMetric> ByCognitive,
+    IReadOnlyList<MethodMetric> ByLowestMaintainability);
+
+/// <summary>
+/// What the analyzer returns for in-memory consumption (the console report). It holds bounded data
+/// only: the summary, the top-N method tables, and the per-type / per-namespace records (O(types)).
+/// The exhaustive per-method records go out through the JSON sink, not this object.
+/// </summary>
+public sealed record AnalysisReport(
     RepoSummary Summary,
-    IReadOnlyList<MethodMetric> Methods,
+    OffenderTables Offenders,
     IReadOnlyList<TypeMetric> Types,
     IReadOnlyList<NamespaceMetric> Namespaces);

@@ -2,7 +2,7 @@ namespace CodeMetrics;
 
 public static class ConsoleReporter
 {
-    public static void Write(AnalysisResult result, int top)
+    public static void Write(AnalysisReport result, int top)
     {
         var s = result.Summary;
 
@@ -22,17 +22,17 @@ public static class ConsoleReporter
 
         Table(
             "METHODS BY CYCLOMATIC COMPLEXITY",
-            result.Methods.OrderByDescending(m => m.Cyclomatic).Take(top),
+            result.Offenders.ByCyclomatic,
             m => (m.Cyclomatic.ToString(), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
 
         Table(
             "METHODS BY COGNITIVE COMPLEXITY",
-            result.Methods.OrderByDescending(m => m.Cognitive).Take(top),
+            result.Offenders.ByCognitive,
             m => (m.Cognitive.ToString(), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
 
         Table(
             "METHODS BY LOWEST MAINTAINABILITY INDEX",
-            result.Methods.OrderBy(m => m.MaintainabilityIndex).Take(top),
+            result.Offenders.ByLowestMaintainability,
             m => (m.MaintainabilityIndex.ToString("0.0"), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
 
         Table(

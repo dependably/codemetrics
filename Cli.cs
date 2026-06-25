@@ -2,7 +2,13 @@ namespace CodeMetrics;
 
 public enum OutputFormat { Console, Json }
 
-public sealed record CliOptions(string Path, OutputFormat Format, string? JsonPath, int Top);
+public sealed record CliOptions(
+    string Path,
+    OutputFormat Format,
+    string? JsonPath,
+    int Top,
+    bool NoSemantic,
+    int MaxDegree);
 
 public static class CliArgs
 {
@@ -14,6 +20,8 @@ public static class CliArgs
         var format = OutputFormat.Console;
         string? jsonPath = null;
         int top = 10;
+        bool noSemantic = false;
+        int maxDegree = Environment.ProcessorCount;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -32,6 +40,13 @@ public static class CliArgs
                 case "--top":
                     if (++i >= args.Length || !int.TryParse(args[i], out top)) return null;
                     break;
+                case "--no-semantic":
+                    noSemantic = true;
+                    break;
+                case "--max-degree":
+                    if (++i >= args.Length || !int.TryParse(args[i], out maxDegree) || maxDegree < 1)
+                        return null;
+                    break;
                 case "-h":
                 case "--help":
                     return null;
@@ -41,16 +56,20 @@ public static class CliArgs
             }
         }
 
-        return path is null ? null : new CliOptions(path, format, jsonPath, top);
+        return path is null ? null : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree);
     }
 
     public static void PrintUsage()
     {
         Console.WriteLine("codemetrics <path> [--format console|json] [--json <file>] [--top N]");
+        Console.WriteLine("           [--no-semantic] [--max-degree N]");
         Console.WriteLine();
         Console.WriteLine("  <path>          directory or .cs file to analyze");
         Console.WriteLine("  --format        console (default) or json to stdout");
         Console.WriteLine("  --json <file>   also write full results as json to <file>");
         Console.WriteLine("  --top N         rows per console table (default 10)");
+        Console.WriteLine("  --no-semantic   skip type/namespace metrics; syntactic only, constant memory,");
+        Console.WriteLine("                  no compilation (for very large repositories)");
+        Console.WriteLine($"  --max-degree N  parallelism (default {Environment.ProcessorCount}, this machine)");
     }
 }

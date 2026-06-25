@@ -39,8 +39,12 @@ dotnet tool uninstall --global MoonLitLabs.CodeMetrics
 ## Usage
 
 ```
-codemetrics <path> [--format console|json] [--json <file>] [--top N]
+codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic] [--max-degree N]
 ```
+
+The analysis runs in parallel and streams its per method output, so it stays fast and flat on memory as repositories grow. `--max-degree` caps the worker count, which defaults to the number of processors.
+
+The semantic metrics need a single compilation over every file, so that pass keeps all parsed files in memory. For very large repositories `--no-semantic` skips the compilation entirely and emits only the syntactic metrics (cyclomatic, cognitive, Halstead, source lines, maintainability index), which runs in constant memory with no upper bound on repository size. The type and namespace tables are empty in that mode.
 
 Examples:
 
@@ -49,6 +53,7 @@ codemetrics ./src
 codemetrics ./src --top 20
 codemetrics ./src --json metrics.json
 codemetrics ./src --format json > metrics.json
+codemetrics ./huge-monorepo --no-semantic --json metrics.json
 ```
 
 The console view prints a repository summary followed by worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record for piping into a dashboard or a CI gate.

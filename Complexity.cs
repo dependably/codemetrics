@@ -4,13 +4,25 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CodeMetrics;
 
+/// <summary>The three body-level syntactic complexity numbers, computed together in one walk.</summary>
+public readonly record struct BodyMetrics(int Cyclomatic, int Cognitive, double HalsteadVolume);
+
 public static class Complexity
 {
-    public static int Cyclomatic(SyntaxNode? body)
+    /// <summary>
+    /// Computes cyclomatic, cognitive, and Halstead volume for a method/ctor/local-function body
+    /// in a single traversal of the syntax nodes (plus one token pass for Halstead). The cyclomatic
+    /// count and the cognitive "logical sequence" increments share one node walk; the nesting-aware
+    /// cognitive structure uses <see cref="CognitiveWalker"/>. Values are identical to calling the
+    /// individual <see cref="Cyclomatic"/> / <see cref="Cognitive"/> / <see cref="Halstead.Volume"/>.
+    /// </summary>
+    public static BodyMetrics Compute(SyntaxNode? body)
     {
-        if (body is null) return 1;
+        if (body is null) return new BodyMetrics(1, 0, 0);
 
-        int count = 1;
+        int cyclomatic = 1;
+        int logicalSequences = 0;
+
         foreach (var node in body.DescendantNodesAndSelf())
         {
             switch (node)
@@ -26,41 +38,29 @@ public static class Complexity
                 case CaseSwitchLabelSyntax:
                 case CasePatternSwitchLabelSyntax:
                 case SwitchExpressionArmSyntax:
-                    count++;
+                    cyclomatic++;
                     break;
                 case BinaryExpressionSyntax b
                     when b.IsKind(SyntaxKind.LogicalAndExpression)
                       || b.IsKind(SyntaxKind.LogicalOrExpression):
-                    count++;
+                    cyclomatic++;
+                    // Cognitive: one increment per run of same-kind && / || operators.
+                    if (b.Parent is not BinaryExpressionSyntax p || p.Kind() != b.Kind())
+                        logicalSequences++;
                     break;
             }
         }
-        return count;
-    }
-
-    public static int Cognitive(SyntaxNode? body)
-    {
-        if (body is null) return 0;
 
         var walker = new CognitiveWalker();
         walker.WalkChildren(body, 0);
-        return walker.Complexity + LogicalSequences(body);
+        int cognitive = walker.Complexity + logicalSequences;
+
+        return new BodyMetrics(cyclomatic, cognitive, Halstead.Volume(body));
     }
 
-    private static int LogicalSequences(SyntaxNode body)
-    {
-        int count = 0;
-        foreach (var node in body.DescendantNodes())
-        {
-            if (node is not BinaryExpressionSyntax b) continue;
-            if (!b.IsKind(SyntaxKind.LogicalAndExpression) && !b.IsKind(SyntaxKind.LogicalOrExpression))
-                continue;
-            if (b.Parent is BinaryExpressionSyntax p && p.Kind() == b.Kind())
-                continue;
-            count++;
-        }
-        return count;
-    }
+    public static int Cyclomatic(SyntaxNode? body) => Compute(body).Cyclomatic;
+
+    public static int Cognitive(SyntaxNode? body) => Compute(body).Cognitive;
 
     private sealed class CognitiveWalker
     {

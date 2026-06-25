@@ -1,113 +1,157 @@
+using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CodeMetrics;
 
+/// <summary>
+/// Analyzes a repository or a single file. The design splits two tiers that scale very differently:
+///
+///   - Syntactic metrics (cyclomatic, cognitive, Halstead, SLOC, MI) need only a single file's syntax
+///     tree. They are computed in a parallel pass and streamed straight out, so they scale to
+///     effectively unbounded repositories with bounded memory.
+///   - Semantic metrics (coupling, inheritance depth, LCOM4, namespace numbers) need cross-file type
+///     resolution, so they require one <see cref="CSharpCompilation"/> over every tree. To keep Roslyn's
+///     exact precision we keep that compilation, but we never pin <see cref="SemanticModel"/>s: each
+///     tree's model is used to extract compact string/symbol facts and then released, so memory is
+///     dominated by the parsed trees alone rather than by every model's bound-node cache.
+///
+/// <c>--no-semantic</c> skips the compilation entirely and runs only the syntactic tier — constant
+/// memory, no trees-resident ceiling — for repositories too large for the semantic pass.
+/// </summary>
 public sealed class RepositoryAnalyzer
 {
-    private sealed record TypeInfo(
-        INamedTypeSymbol Symbol,
-        string Key,
-        string Namespace,
-        bool IsAbstract,
-        List<(TypeDeclarationSyntax Node, SemanticModel Model)> Declarations);
-
-    public AnalysisResult Analyze(string path)
+    /// <summary>
+    /// Streams every <see cref="MethodMetric"/> as it is produced (used by the JSON writer). May be
+    /// invoked concurrently from worker threads, so an implementation must be thread-safe.
+    /// </summary>
+    public AnalysisReport Analyze(CliOptions options, Action<MethodMetric>? methodSink = null)
     {
-        var trees = ParseTrees(path);
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxDegree) };
+
+        return options.NoSemantic
+            ? AnalyzeSyntactic(options, methodSink, parallel)
+            : AnalyzeSemantic(options, methodSink, parallel);
+    }
+
+    // ---- Syntactic-only tier: parse, measure, discard. Constant memory, no compilation. ----
+
+    private AnalysisReport AnalyzeSyntactic(
+        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
+    {
+        var global = new ThreadState(options.Top);
+        var gate = new object();
+
+        Parallel.ForEach(
+            EnumerateFiles(options.Path),
+            parallel,
+            () => new ThreadState(options.Top),
+            (file, _, local) =>
+            {
+                string source;
+                try { source = File.ReadAllText(file); }
+                catch { return local; }
+
+                var tree = CSharpSyntaxTree.ParseText(source, path: file);
+                ProcessMethods(tree.GetRoot(), tree.FilePath, model: null, local, types: null, methodSink);
+                local.TotalSloc += SourceLines.Sloc(tree.GetRoot());
+                local.FileCount++;
+                return local;
+            },
+            local => { lock (gate) global.Merge(local); });
+
+        var summary = global.BuildSummary(typeCount: 0);
+        return new AnalysisReport(summary, global.Offenders(), Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>());
+    }
+
+    // ---- Semantic tier: one compilation, models extracted-and-released, parallel over trees. ----
+
+    private AnalysisReport AnalyzeSemantic(
+        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
+    {
+        var trees = ParseTrees(options.Path);
         var compilation = CSharpCompilation.Create(
             "repo",
             trees,
             LoadReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-        var methods = new List<MethodMetric>();
-        var typesByKey = new Dictionary<string, TypeInfo>();
+        var global = new ThreadState(options.Top);
+        var types = new Dictionary<string, TypeData>();
+        var gate = new object();
 
-        foreach (var tree in trees)
-        {
-            var model = compilation.GetSemanticModel(tree);
-            var root = tree.GetRoot();
-
-            foreach (var typeNode in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+        Parallel.ForEach(
+            trees,
+            parallel,
+            () => (state: new ThreadState(options.Top), types: new Dictionary<string, TypeData>()),
+            (tree, _, local) =>
             {
-                if (model.GetDeclaredSymbol(typeNode) is not INamedTypeSymbol sym) continue;
-                var key = Key(sym);
-                if (!typesByKey.TryGetValue(key, out var info))
+                var model = compilation.GetSemanticModel(tree);
+                var root = tree.GetRoot();
+
+                ProcessMethods(root, tree.FilePath, model, local.state, local.types, methodSink);
+                ProcessTypes(root, tree.FilePath, model, local.types);
+
+                local.state.TotalSloc += SourceLines.Sloc(root);
+                local.state.FileCount++;
+                return local; // model goes out of scope here and becomes GC-eligible
+            },
+            local =>
+            {
+                lock (gate)
                 {
-                    info = new TypeInfo(
-                        sym,
-                        key,
-                        NamespaceOf(sym),
-                        sym.IsAbstract || sym.TypeKind == TypeKind.Interface,
-                        new List<(TypeDeclarationSyntax, SemanticModel)>());
-                    typesByKey[key] = info;
+                    global.Merge(local.state);
+                    foreach (var (key, data) in local.types)
+                    {
+                        if (types.TryGetValue(key, out var existing)) existing.Merge(data);
+                        else types[key] = data;
+                    }
                 }
-                info.Declarations.Add((typeNode, model));
-            }
+            });
 
-            foreach (var m in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
-                methods.Add(MethodOf(m, m.Identifier.Text, Body(m.Body, m.ExpressionBody),
-                    m.ParameterList.Parameters.Count, model, tree));
-
-            foreach (var c in root.DescendantNodes().OfType<ConstructorDeclarationSyntax>())
-                methods.Add(MethodOf(c, c.Identifier.Text + ".ctor", Body(c.Body, c.ExpressionBody),
-                    c.ParameterList.Parameters.Count, model, tree));
-
-            foreach (var lf in root.DescendantNodes().OfType<LocalFunctionStatementSyntax>())
-                methods.Add(MethodOf(lf, lf.Identifier.Text, Body(lf.Body, lf.ExpressionBody),
-                    lf.ParameterList.Parameters.Count, model, tree));
-        }
-
-        var inRepo = new HashSet<string>(typesByKey.Keys);
-
-        var childCount = new Dictionary<string, int>();
-        foreach (var info in typesByKey.Values)
-        {
-            if (info.Symbol.BaseType?.OriginalDefinition is INamedTypeSymbol bt)
-            {
-                var bk = Key(bt);
-                if (inRepo.Contains(bk))
-                    childCount[bk] = childCount.GetValueOrDefault(bk) + 1;
-            }
-        }
-
-        var edgesFrom = new Dictionary<string, HashSet<string>>();
-        var typeMetrics = new List<TypeMetric>();
-
-        foreach (var info in typesByKey.Values)
-        {
-            var referenced = ReferencedTypes(info);
-            var edges = new HashSet<string>();
-            foreach (var r in referenced)
-            {
-                var rk = Key(r);
-                if (rk != info.Key && inRepo.Contains(rk))
-                    edges.Add(rk);
-            }
-            edgesFrom[info.Key] = edges;
-
-            int coupling = referenced.Count(r =>
-                Key(r) != info.Key && r.SpecialType == SpecialType.None);
-
-            typeMetrics.Add(BuildTypeMetric(info, coupling, childCount.GetValueOrDefault(info.Key)));
-        }
-
-        var namespaceMetrics = BuildNamespaceMetrics(typesByKey.Values, edgesFrom);
-        var summary = BuildSummary(trees, typeMetrics.Count, methods);
-
-        return new AnalysisResult(summary, methods, typeMetrics, namespaceMetrics);
+        var (typeMetrics, namespaceMetrics) = Reduce(types);
+        var summary = global.BuildSummary(typeMetrics.Count);
+        return new AnalysisReport(summary, global.Offenders(), typeMetrics, namespaceMetrics);
     }
 
-    private MethodMetric MethodOf(SyntaxNode decl, string name, SyntaxNode? body,
-        int parameters, SemanticModel model, SyntaxTree tree)
+    // ---- Per-method syntactic extraction (identical in both tiers; rollup only when a model exists). ----
+
+    private static void ProcessMethods(
+        SyntaxNode root, string filePath, SemanticModel? model, ThreadState state,
+        Dictionary<string, TypeData>? types, Action<MethodMetric>? sink)
     {
-        int cyclomatic = Complexity.Cyclomatic(body);
-        int cognitive = Complexity.Cognitive(body);
-        double volume = Halstead.Volume(body);
+        foreach (var m in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+        {
+            var metric = BuildMethod(m, m.Identifier.Text, Body(m.Body, m.ExpressionBody),
+                m.ParameterList.Parameters.Count, filePath);
+            Emit(metric, state, sink);
+            Rollup(m, metric, model, types);
+        }
+
+        foreach (var c in root.DescendantNodes().OfType<ConstructorDeclarationSyntax>())
+        {
+            var metric = BuildMethod(c, c.Identifier.Text + ".ctor", Body(c.Body, c.ExpressionBody),
+                c.ParameterList.Parameters.Count, filePath);
+            Emit(metric, state, sink);
+            Rollup(c, metric, model, types);
+        }
+
+        // Local functions count toward the method tables but not toward a type's weighted-methods rollup.
+        foreach (var lf in root.DescendantNodes().OfType<LocalFunctionStatementSyntax>())
+        {
+            var metric = BuildMethod(lf, lf.Identifier.Text, Body(lf.Body, lf.ExpressionBody),
+                lf.ParameterList.Parameters.Count, filePath);
+            Emit(metric, state, sink);
+        }
+    }
+
+    private static MethodMetric BuildMethod(
+        SyntaxNode decl, string name, SyntaxNode? body, int parameters, string filePath)
+    {
+        var bm = Complexity.Compute(body);
         int sloc = SourceLines.Sloc(decl);
-        double mi = SourceLines.MaintainabilityIndex(volume, cyclomatic, sloc);
+        double mi = SourceLines.MaintainabilityIndex(bm.HalsteadVolume, bm.Cyclomatic, sloc);
 
         var typeName = decl.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text
                        ?? "<global>";
@@ -115,142 +159,200 @@ public sealed class RepositoryAnalyzer
         var ns = nsDecl?.Name.ToString() ?? "<global>";
         int line = decl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
-        return new MethodMetric(name, typeName, ns, tree.FilePath, line, sloc, parameters,
-            cyclomatic, cognitive, Math.Round(volume, 1), mi);
+        return new MethodMetric(name, typeName, ns, filePath, line, sloc, parameters,
+            bm.Cyclomatic, bm.Cognitive, Math.Round(bm.HalsteadVolume, 1), mi);
     }
 
-    private TypeMetric BuildTypeMetric(TypeInfo info, int coupling, int children)
+    private static void Emit(MethodMetric metric, ThreadState state, Action<MethodMetric>? sink)
     {
-        int sloc = 0;
-        int wmc = 0;
-        int methodCount = 0;
-        var mis = new List<double>();
+        state.Add(metric);
+        sink?.Invoke(metric);
+    }
 
-        foreach (var (node, _) in info.Declarations)
+    /// <summary>Feeds a direct member method/ctor's already-computed metrics into its type's rollup.</summary>
+    private static void Rollup(SyntaxNode memberDecl, MethodMetric metric, SemanticModel? model, Dictionary<string, TypeData>? types)
+    {
+        if (model is null || types is null) return;
+        if (memberDecl.Parent is not TypeDeclarationSyntax typeDecl) return;
+        if (model.GetDeclaredSymbol(typeDecl) is not INamedTypeSymbol sym) return;
+
+        var key = Key(sym);
+        if (!types.TryGetValue(key, out var data))
         {
-            sloc += SourceLines.Sloc(node);
-            foreach (var (decl, body) in MemberMethods(node))
-            {
-                methodCount++;
-                int cyclomatic = Complexity.Cyclomatic(body);
-                wmc += cyclomatic;
-                double volume = Halstead.Volume(body);
-                mis.Add(SourceLines.MaintainabilityIndex(volume, cyclomatic, SourceLines.Sloc(decl)));
-            }
+            data = new TypeData { Key = key };
+            types[key] = data;
         }
+        data.WeightedMethods += metric.Cyclomatic;
+        data.Maintainabilities.Add(metric.MaintainabilityIndex);
+        data.MethodCount++;
+    }
 
-        int fields = info.Symbol.GetMembers().OfType<IFieldSymbol>()
-            .Count(f => !f.IsImplicitlyDeclared);
+    // ---- Per-type semantic extraction: compact facts only, model released after the tree. ----
+
+    private static void ProcessTypes(
+        SyntaxNode root, string filePath, SemanticModel model, Dictionary<string, TypeData> types)
+    {
+        foreach (var typeNode in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+        {
+            if (model.GetDeclaredSymbol(typeNode) is not INamedTypeSymbol sym) continue;
+
+            var key = Key(sym);
+            if (!types.TryGetValue(key, out var data))
+            {
+                data = new TypeData { Key = key };
+                types[key] = data;
+            }
+
+            PopulateDeclFacts(data, sym, typeNode, filePath);
+            CollectReferencedKeys(data, typeNode, model, sym);
+            CollectLcom(data, typeNode, model, sym);
+        }
+    }
+
+    private static void PopulateDeclFacts(TypeData data, INamedTypeSymbol sym, TypeDeclarationSyntax node, string filePath)
+    {
+        // Set-once facts (same across every partial declaration); Sloc accumulates across declarations.
+        data.Name = sym.Name;
+        data.Namespace = NamespaceOf(sym);
+        data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
+        data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
+        data.FieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
 
         int dit = 0;
-        var baseType = info.Symbol.BaseType;
-        while (baseType is not null)
-        {
-            dit++;
-            baseType = baseType.BaseType;
-        }
+        for (var bt = sym.BaseType; bt is not null; bt = bt.BaseType) dit++;
+        data.DepthOfInheritance = dit;
 
-        int lcom = Lcom4(info);
-        double avgMi = mis.Count > 0 ? Math.Round(mis.Average(), 1) : 100.0;
+        data.BaseTypeKey = sym.BaseType?.OriginalDefinition is INamedTypeSymbol b ? Key(b) : null;
 
-        return new TypeMetric(
-            info.Symbol.Name,
-            info.Namespace,
-            info.Declarations[0].Node.SyntaxTree.FilePath,
-            info.Symbol.TypeKind.ToString().ToLowerInvariant(),
-            info.IsAbstract,
-            sloc,
-            methodCount,
-            fields,
-            wmc,
-            dit,
-            children,
-            coupling,
-            lcom,
-            avgMi);
+        // Pick a stable file deterministically (matters only for partial types spanning files).
+        if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
+            data.File = filePath;
+
+        data.Sloc += SourceLines.Sloc(node);
     }
 
-    private static IEnumerable<(SyntaxNode Decl, SyntaxNode? Body)> MemberMethods(TypeDeclarationSyntax type)
+    private static void CollectReferencedKeys(
+        TypeData data, TypeDeclarationSyntax node, SemanticModel model, INamedTypeSymbol self)
     {
-        foreach (var member in type.Members)
-        {
-            switch (member)
-            {
-                case MethodDeclarationSyntax m:
-                    yield return (m, Body(m.Body, m.ExpressionBody));
-                    break;
-                case ConstructorDeclarationSyntax c:
-                    yield return (c, Body(c.Body, c.ExpressionBody));
-                    break;
-            }
-        }
-    }
+        var selfKey = Key(self);
 
-    private static IReadOnlyList<INamedTypeSymbol> ReferencedTypes(TypeInfo info)
-    {
-        var found = new Dictionary<string, INamedTypeSymbol>();
-
-        void Add(ITypeSymbol? type)
+        void Consider(ITypeSymbol? type)
         {
             if (type is not INamedTypeSymbol named) return;
             if (named.TypeKind == TypeKind.Error) return;
             var original = (INamedTypeSymbol)named.OriginalDefinition;
-            found[Key(original)] = original;
+            // Coupling counts non-primitive types: the filter is on the original definition, so a
+            // constructed IEnumerable<T> / Nullable<T> (whose open form is a special type) is excluded.
+            if (original.SpecialType != SpecialType.None) return;
+            var key = Key(original);
+            if (key != selfKey) data.ReferencedKeys.Add(key);
         }
 
-        foreach (var (node, model) in info.Declarations)
+        foreach (var child in node.DescendantNodes())
         {
-            foreach (var child in node.DescendantNodes())
-            {
-                Add(model.GetTypeInfo(child).Type);
+            Consider(model.GetTypeInfo(child).Type);
 
-                var symbol = model.GetSymbolInfo(child).Symbol;
-                switch (symbol)
-                {
-                    case INamedTypeSymbol t:
-                        Add(t);
-                        break;
-                    case IMethodSymbol method:
-                        Add(method.ContainingType);
-                        break;
-                    case IFieldSymbol field:
-                        Add(field.ContainingType);
-                        break;
-                    case IPropertySymbol prop:
-                        Add(prop.ContainingType);
-                        break;
-                }
+            switch (model.GetSymbolInfo(child).Symbol)
+            {
+                case INamedTypeSymbol t: Consider(t); break;
+                case IMethodSymbol method: Consider(method.ContainingType); break;
+                case IFieldSymbol field: Consider(field.ContainingType); break;
+                case IPropertySymbol prop: Consider(prop.ContainingType); break;
             }
         }
-
-        return found.Values.ToList();
     }
 
-    private static int Lcom4(TypeInfo info)
+    private static void CollectLcom(
+        TypeData data, TypeDeclarationSyntax node, SemanticModel model, INamedTypeSymbol self)
     {
-        var methods = new List<(ISymbol Symbol, SyntaxNode Body, SemanticModel Model)>();
-
-        foreach (var (node, model) in info.Declarations)
+        foreach (var member in node.Members)
         {
-            foreach (var member in node.Members)
+            SyntaxNode? body;
+            ISymbol? symbol;
+            switch (member)
             {
-                SyntaxNode? body = null;
-                ISymbol? symbol = null;
-                if (member is MethodDeclarationSyntax m)
-                {
+                case MethodDeclarationSyntax m:
                     body = Body(m.Body, m.ExpressionBody);
                     symbol = model.GetDeclaredSymbol(m);
-                }
-                else if (member is ConstructorDeclarationSyntax c)
-                {
+                    break;
+                case ConstructorDeclarationSyntax c:
                     body = Body(c.Body, c.ExpressionBody);
                     symbol = model.GetDeclaredSymbol(c);
-                }
-                if (body is not null && symbol is not null)
-                    methods.Add((symbol, body, model));
+                    break;
+                default:
+                    continue;
             }
+            if (body is null || symbol is null) continue;
+
+            var entry = new LcomMethod(symbol);
+            foreach (var n in body.DescendantNodes())
+            {
+                var target = model.GetSymbolInfo(n).Symbol;
+                switch (target)
+                {
+                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType, self):
+                        entry.Members.Add(f);
+                        break;
+                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType, self):
+                        entry.Members.Add(p);
+                        break;
+                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType, self):
+                        entry.Calls.Add(callee);
+                        break;
+                }
+            }
+            data.LcomMethods.Add(entry);
+        }
+    }
+
+    // ---- Reduce: cross-type relationships computed once from the accumulated compact facts. ----
+
+    private static (IReadOnlyList<TypeMetric>, IReadOnlyList<NamespaceMetric>) Reduce(Dictionary<string, TypeData> types)
+    {
+        var inRepo = new HashSet<string>(types.Keys);
+
+        var childCount = new Dictionary<string, int>();
+        foreach (var data in types.Values)
+            if (data.BaseTypeKey is { } bk && inRepo.Contains(bk))
+                childCount[bk] = childCount.GetValueOrDefault(bk) + 1;
+
+        var edgesFrom = new Dictionary<string, HashSet<string>>();
+        var typeMetrics = new List<TypeMetric>(types.Count);
+
+        foreach (var data in types.Values)
+        {
+            var edges = new HashSet<string>();
+            foreach (var rk in data.ReferencedKeys)
+                if (inRepo.Contains(rk)) edges.Add(rk);
+            edgesFrom[data.Key] = edges;
+
+            double avgMi = data.Maintainabilities.Count > 0
+                ? Math.Round(data.Maintainabilities.Average(), 1)
+                : 100.0;
+
+            typeMetrics.Add(new TypeMetric(
+                data.Name,
+                data.Namespace,
+                data.File,
+                data.Kind,
+                data.IsAbstract,
+                data.Sloc,
+                data.MethodCount,
+                data.FieldCount,
+                data.WeightedMethods,
+                data.DepthOfInheritance,
+                childCount.GetValueOrDefault(data.Key),
+                data.ReferencedKeys.Count,
+                Lcom4(data.LcomMethods),
+                avgMi));
         }
 
+        var namespaceMetrics = BuildNamespaceMetrics(types.Values, edgesFrom);
+        return (typeMetrics, namespaceMetrics);
+    }
+
+    private static int Lcom4(List<LcomMethod> methods)
+    {
         int n = methods.Count;
         if (n <= 1) return n;
 
@@ -267,33 +369,14 @@ public sealed class RepositoryAnalyzer
         }
         void Union(int a, int b) => parent[Find(a)] = Find(b);
 
-        var accessed = new List<HashSet<ISymbol>>(n);
-
         for (int i = 0; i < n; i++)
-        {
-            var members = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            var model = methods[i].Model;
-
-            foreach (var node in methods[i].Body.DescendantNodes())
-            {
-                var target = model.GetSymbolInfo(node).Symbol;
-                if (target is null) continue;
-
-                if (target is IFieldSymbol f &&
-                    SymbolEqualityComparer.Default.Equals(f.ContainingType, info.Symbol))
-                    members.Add(f);
-                else if (target is IPropertySymbol p &&
-                    SymbolEqualityComparer.Default.Equals(p.ContainingType, info.Symbol))
-                    members.Add(p);
-                else if (target is IMethodSymbol callee && indexBySymbol.TryGetValue(callee, out int j))
+            foreach (var callee in methods[i].Calls)
+                if (indexBySymbol.TryGetValue(callee, out int j))
                     Union(i, j);
-            }
-            accessed.Add(members);
-        }
 
         for (int i = 0; i < n; i++)
             for (int j = i + 1; j < n; j++)
-                if (accessed[i].Overlaps(accessed[j]))
+                if (methods[i].Members.Overlaps(methods[j].Members))
                     Union(i, j);
 
         var roots = new HashSet<int>();
@@ -302,7 +385,7 @@ public sealed class RepositoryAnalyzer
     }
 
     private static IReadOnlyList<NamespaceMetric> BuildNamespaceMetrics(
-        IEnumerable<TypeInfo> types,
+        IEnumerable<TypeData> types,
         Dictionary<string, HashSet<string>> edgesFrom)
     {
         var nsByKey = new Dictionary<string, string>();
@@ -310,19 +393,19 @@ public sealed class RepositoryAnalyzer
         var counts = new Dictionary<string, int>();
         var abstractCounts = new Dictionary<string, int>();
 
-        foreach (var info in types)
+        foreach (var data in types)
         {
-            nsByKey[info.Key] = info.Namespace;
-            if (!members.TryGetValue(info.Namespace, out var set))
+            nsByKey[data.Key] = data.Namespace;
+            if (!members.TryGetValue(data.Namespace, out var set))
             {
                 set = new HashSet<string>();
-                members[info.Namespace] = set;
-                counts[info.Namespace] = 0;
-                abstractCounts[info.Namespace] = 0;
+                members[data.Namespace] = set;
+                counts[data.Namespace] = 0;
+                abstractCounts[data.Namespace] = 0;
             }
-            set.Add(info.Key);
-            counts[info.Namespace]++;
-            if (info.IsAbstract) abstractCounts[info.Namespace]++;
+            set.Add(data.Key);
+            counts[data.Namespace]++;
+            if (data.IsAbstract) abstractCounts[data.Namespace]++;
         }
 
         var result = new List<NamespaceMetric>();
@@ -374,28 +457,9 @@ public sealed class RepositoryAnalyzer
         return result.OrderBy(n => n.Name).ToList();
     }
 
-    private static RepoSummary BuildSummary(
-        IReadOnlyList<SyntaxTree> trees, int typeCount, IReadOnlyList<MethodMetric> methods)
-    {
-        int totalSloc = trees.Sum(t => SourceLines.Sloc(t.GetRoot()));
+    // ---- File discovery / references (unchanged). ----
 
-        double avgCyclomatic = methods.Count > 0 ? methods.Average(m => m.Cyclomatic) : 0;
-        double avgCognitive = methods.Count > 0 ? methods.Average(m => m.Cognitive) : 0;
-        double avgMi = methods.Count > 0 ? methods.Average(m => m.MaintainabilityIndex) : 100;
-
-        return new RepoSummary(
-            trees.Count,
-            typeCount,
-            methods.Count,
-            totalSloc,
-            Math.Round(avgCyclomatic, 2),
-            Math.Round(avgCognitive, 2),
-            Math.Round(avgMi, 1),
-            methods.Count > 0 ? methods.Max(m => m.Cyclomatic) : 0,
-            methods.Count > 0 ? methods.Max(m => m.Cognitive) : 0);
-    }
-
-    private List<SyntaxTree> ParseTrees(string path)
+    private static List<SyntaxTree> ParseTrees(string path)
     {
         var trees = new List<SyntaxTree>();
         foreach (var file in EnumerateFiles(path))
@@ -452,4 +516,165 @@ public sealed class RepositoryAnalyzer
         => symbol.ContainingNamespace is { IsGlobalNamespace: false } ns
             ? ns.ToDisplayString()
             : "<global>";
+
+    // ---- Accumulators ----
+
+    /// <summary>Compact per-type facts; holds no <see cref="SemanticModel"/>, only strings and symbols.</summary>
+    private sealed class TypeData
+    {
+        public string Key = "";
+        public string Name = "";
+        public string Namespace = "";
+        public string File = "";
+        public string Kind = "";
+        public bool IsAbstract;
+        public int Sloc;
+        public int FieldCount;
+        public int DepthOfInheritance;
+        public string? BaseTypeKey;
+        public readonly HashSet<string> ReferencedKeys = new();
+        public int WeightedMethods;
+        public int MethodCount;
+        public readonly List<double> Maintainabilities = new();
+        public readonly List<LcomMethod> LcomMethods = new();
+
+        /// <summary>Merges another partial-declaration accumulator for the same type key.</summary>
+        public void Merge(TypeData other)
+        {
+            // Set-once facts: adopt whichever is populated (identical across partials).
+            if (Name.Length == 0) Name = other.Name;
+            if (Namespace.Length == 0) Namespace = other.Namespace;
+            if (Kind.Length == 0) Kind = other.Kind;
+            IsAbstract |= other.IsAbstract;
+            if (other.FieldCount > FieldCount) FieldCount = other.FieldCount;
+            if (other.DepthOfInheritance > DepthOfInheritance) DepthOfInheritance = other.DepthOfInheritance;
+            BaseTypeKey ??= other.BaseTypeKey;
+            if (File.Length == 0 || (other.File.Length != 0 && string.CompareOrdinal(other.File, File) < 0))
+                File = other.File;
+
+            // Accumulating facts.
+            Sloc += other.Sloc;
+            WeightedMethods += other.WeightedMethods;
+            MethodCount += other.MethodCount;
+            ReferencedKeys.UnionWith(other.ReferencedKeys);
+            Maintainabilities.AddRange(other.Maintainabilities);
+            LcomMethods.AddRange(other.LcomMethods);
+        }
+    }
+
+    private sealed class LcomMethod
+    {
+        public readonly ISymbol Symbol;
+        public readonly HashSet<ISymbol> Members = new(SymbolEqualityComparer.Default);
+        public readonly List<ISymbol> Calls = new();
+        public LcomMethod(ISymbol symbol) => Symbol = symbol;
+    }
+
+    /// <summary>Per-thread method-level accumulator: running summary + bounded top-N offender heaps.</summary>
+    private sealed class ThreadState
+    {
+        public long Methods;
+        public long SumCyclomatic;
+        public long SumCognitive;
+        public double SumMaintainability;
+        public int MaxCyclomatic;
+        public int MaxCognitive;
+        public int FileCount;
+        public int TotalSloc;
+
+        private readonly TopN _byCyclomatic;
+        private readonly TopN _byCognitive;
+        private readonly TopN _byLowestMi;
+
+        public ThreadState(int top)
+        {
+            _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
+            _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
+            _byLowestMi = new TopN(top, m => m.MaintainabilityIndex, largest: false);
+        }
+
+        public void Add(MethodMetric m)
+        {
+            Methods++;
+            SumCyclomatic += m.Cyclomatic;
+            SumCognitive += m.Cognitive;
+            SumMaintainability += m.MaintainabilityIndex;
+            if (m.Cyclomatic > MaxCyclomatic) MaxCyclomatic = m.Cyclomatic;
+            if (m.Cognitive > MaxCognitive) MaxCognitive = m.Cognitive;
+            _byCyclomatic.Add(m);
+            _byCognitive.Add(m);
+            _byLowestMi.Add(m);
+        }
+
+        public void Merge(ThreadState other)
+        {
+            Methods += other.Methods;
+            SumCyclomatic += other.SumCyclomatic;
+            SumCognitive += other.SumCognitive;
+            SumMaintainability += other.SumMaintainability;
+            if (other.MaxCyclomatic > MaxCyclomatic) MaxCyclomatic = other.MaxCyclomatic;
+            if (other.MaxCognitive > MaxCognitive) MaxCognitive = other.MaxCognitive;
+            FileCount += other.FileCount;
+            TotalSloc += other.TotalSloc;
+            foreach (var m in other._byCyclomatic.Items) _byCyclomatic.Add(m);
+            foreach (var m in other._byCognitive.Items) _byCognitive.Add(m);
+            foreach (var m in other._byLowestMi.Items) _byLowestMi.Add(m);
+        }
+
+        public OffenderTables Offenders() => new(
+            _byCyclomatic.Items
+                .OrderByDescending(m => m.Cyclomatic).ThenBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.StartLine)
+                .ToList(),
+            _byCognitive.Items
+                .OrderByDescending(m => m.Cognitive).ThenBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.StartLine)
+                .ToList(),
+            _byLowestMi.Items
+                .OrderBy(m => m.MaintainabilityIndex).ThenBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.StartLine)
+                .ToList());
+
+        public RepoSummary BuildSummary(int typeCount)
+        {
+            double avgCyclomatic = Methods > 0 ? (double)SumCyclomatic / Methods : 0;
+            double avgCognitive = Methods > 0 ? (double)SumCognitive / Methods : 0;
+            double avgMi = Methods > 0 ? SumMaintainability / Methods : 100;
+
+            return new RepoSummary(
+                FileCount,
+                typeCount,
+                (int)Methods,
+                TotalSloc,
+                Math.Round(avgCyclomatic, 2),
+                Math.Round(avgCognitive, 2),
+                Math.Round(avgMi, 1),
+                MaxCyclomatic,
+                MaxCognitive);
+        }
+    }
+
+    /// <summary>Bounded top-N selection over a metric, backed by a fixed-size heap.</summary>
+    private sealed class TopN
+    {
+        private readonly int _cap;
+        private readonly Func<MethodMetric, double> _key;
+        private readonly bool _largest;
+        private readonly PriorityQueue<MethodMetric, double> _pq = new();
+
+        public TopN(int cap, Func<MethodMetric, double> key, bool largest)
+        {
+            _cap = Math.Max(0, cap);
+            _key = key;
+            _largest = largest;
+        }
+
+        public void Add(MethodMetric m)
+        {
+            if (_cap == 0) return;
+            // Min-heap on a signed priority: for "largest" we evict the smallest; for "smallest" we
+            // negate so the heap's minimum is the largest value, and evict that.
+            _pq.Enqueue(m, _largest ? _key(m) : -_key(m));
+            if (_pq.Count > _cap) _pq.Dequeue();
+        }
+
+        public IEnumerable<MethodMetric> Items => _pq.UnorderedItems.Select(x => x.Element);
+    }
 }

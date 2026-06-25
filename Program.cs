@@ -14,23 +14,90 @@ if (!Directory.Exists(options.Path) && !File.Exists(options.Path))
     return 1;
 }
 
-var result = new RepositoryAnalyzer().Analyze(options.Path);
+// Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
+// method list is never held in memory (critical for very large repositories and for --no-semantic).
+var sinks = new List<JsonResultStream>();
+if (options.JsonPath is not null) sinks.Add(JsonResultStream.ToFile(options.JsonPath));
+if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
 
-if (options.JsonPath is not null || options.Format == OutputFormat.Json)
+Action<MethodMetric>? methodSink = null;
+if (sinks.Count > 0)
 {
-    var json = JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-
-    if (options.JsonPath is not null)
+    var gate = new object();
+    foreach (var s in sinks) s.Begin();
+    methodSink = m =>
     {
-        File.WriteAllText(options.JsonPath, json);
-        Console.Error.WriteLine($"wrote {options.JsonPath}");
-    }
-
-    if (options.Format == OutputFormat.Json)
-        Console.WriteLine(json);
+        lock (gate)
+            foreach (var s in sinks) s.WriteMethod(m);
+    };
 }
 
+var report = new RepositoryAnalyzer().Analyze(options, methodSink);
+
+foreach (var s in sinks) s.Finish(report);
+if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
+
 if (options.Format == OutputFormat.Console)
-    ConsoleReporter.Write(result, options.Top);
+    ConsoleReporter.Write(report, options.Top);
 
 return 0;
+
+/// <summary>
+/// Streams an <c>{ Methods, Types, Namespaces, Summary }</c> JSON document directly to a stream via
+/// <see cref="Utf8JsonWriter"/>. Methods are written incrementally as the analyzer produces them;
+/// the remaining (bounded) sections and the summary are written on <see cref="Finish"/>. Element
+/// shapes are identical to the previous whole-graph serialization — only the top-level property
+/// order differs (Summary is emitted last because it depends on every method).
+/// </summary>
+sealed class JsonResultStream
+{
+    private static readonly JsonSerializerOptions ElementOptions = new() { WriteIndented = true };
+
+    private readonly Stream _stream;
+    private readonly Utf8JsonWriter _writer;
+    private readonly bool _ownsStream;
+
+    private JsonResultStream(Stream stream, bool ownsStream)
+    {
+        _stream = stream;
+        _ownsStream = ownsStream;
+        _writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
+    }
+
+    public static JsonResultStream ToFile(string path)
+        => new(new FileStream(path, FileMode.Create, FileAccess.Write), ownsStream: true);
+
+    public static JsonResultStream ToStdout()
+        => new(Console.OpenStandardOutput(), ownsStream: false);
+
+    public void Begin()
+    {
+        _writer.WriteStartObject();
+        _writer.WritePropertyName("Methods");
+        _writer.WriteStartArray();
+    }
+
+    public void WriteMethod(MethodMetric metric) => JsonSerializer.Serialize(_writer, metric, ElementOptions);
+
+    public void Finish(AnalysisReport report)
+    {
+        _writer.WriteEndArray();
+        WriteArray("Types", report.Types);
+        WriteArray("Namespaces", report.Namespaces);
+        _writer.WritePropertyName("Summary");
+        JsonSerializer.Serialize(_writer, report.Summary, ElementOptions);
+        _writer.WriteEndObject();
+        _writer.Flush();
+        _stream.Write("\n"u8);
+        _stream.Flush();
+        if (_ownsStream) _stream.Dispose(); else _writer.Dispose();
+    }
+
+    private void WriteArray<T>(string name, IReadOnlyList<T> items)
+    {
+        _writer.WritePropertyName(name);
+        _writer.WriteStartArray();
+        foreach (var item in items) JsonSerializer.Serialize(_writer, item, ElementOptions);
+        _writer.WriteEndArray();
+    }
+}
