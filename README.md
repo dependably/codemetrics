@@ -1,0 +1,78 @@
+# codemetrics
+
+A command line tool that points at a C# repository and computes the quantitative code quality metrics: cyclomatic complexity, cognitive complexity, Halstead volume, maintainability index, depth of inheritance, number of children, class coupling, lack of cohesion (LCOM4), and the Robert Martin namespace metrics (abstractness, instability, distance from the main sequence).
+
+It is built on Roslyn and runs as a .NET global tool.
+
+## How it works
+
+The tool parses every `.cs` file under the path and builds a single Roslyn compilation with best effort references to the runtime base class library. This means it runs on any repository with no restore step.
+
+Two tiers of accuracy follow from that choice:
+
+Purely syntactic metrics are always exact regardless of whether the repo restores: cyclomatic, cognitive, Halstead, source lines, and maintainability index.
+
+Metrics that need type resolution are exact for relationships between types that live inside the repo, and best effort for external types that are not restored: class coupling, depth of inheritance, LCOM4, and the namespace instability and abstractness numbers. If a class derives from an external base such as `ControllerBase`, the inheritance chain beyond the repo boundary is not visible. For full cross assembly accuracy, run the tool against a checkout whose dependencies are restored, or extend it with the MSBuildWorkspace loader noted at the bottom.
+
+## Build and install
+
+From the project folder:
+
+```
+dotnet pack -c Release
+dotnet tool install --global --add-source ./bin/Release MoonLitLabs.CodeMetrics
+```
+
+Or run it without installing:
+
+```
+dotnet run -- /path/to/repo
+```
+
+To update or remove the installed tool:
+
+```
+dotnet tool update --global --add-source ./bin/Release MoonLitLabs.CodeMetrics
+dotnet tool uninstall --global MoonLitLabs.CodeMetrics
+```
+
+## Usage
+
+```
+codemetrics <path> [--format console|json] [--json <file>] [--top N]
+```
+
+Examples:
+
+```
+codemetrics ./src
+codemetrics ./src --top 20
+codemetrics ./src --json metrics.json
+codemetrics ./src --format json > metrics.json
+```
+
+The console view prints a repository summary followed by worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record for piping into a dashboard or a CI gate.
+
+## What each metric means
+
+Cyclomatic complexity counts independent paths through a method. Start at 1, add 1 for each `if`, loop, `case` label, `catch`, ternary, switch expression arm, and each `&&` or `||`.
+
+Cognitive complexity follows the SonarSource model: it rewards linear code and penalizes nested control flow, so deeply nested branches cost more than flat ones. Else if chains add a flat increment without piling on nesting.
+
+Halstead volume is computed from operator and operand token counts. It is a heuristic in C# and is used mainly to feed the maintainability index.
+
+Maintainability index uses the Visual Studio normalized formula scaled to 0 through 100, from Halstead volume, cyclomatic complexity, and source lines. Source lines here are physical lines with blanks, comment only lines, and lone brace lines removed, which differs slightly from the Visual Studio count based on intermediate language, so expect the same ballpark rather than identical numbers.
+
+Depth of inheritance is the length of the base type chain. Number of children counts subclasses found inside the repo. Class coupling is the count of distinct non primitive types a class references.
+
+LCOM4 measures cohesion by building a graph of methods connected when they share a field or call each other, then counting connected components. A value of 1 means the class hangs together. A value above 1 suggests it is doing several unrelated jobs and may want splitting.
+
+The namespace block reports afferent coupling (who depends on you), efferent coupling (who you depend on), instability I equal to Ce over Ca plus Ce, abstractness A equal to abstract types over total types, and distance from the main sequence D equal to the absolute value of A plus I minus 1. High D flags namespaces that are either rigid and concrete or useless and abstract.
+
+## Validating the numbers
+
+You already run SonarQube and Visual Studio Code Metrics. Point all three at the same small file to sanity check cognitive complexity against SonarQube and depth of inheritance and class coupling against Visual Studio. The cognitive walker aims to match the SonarSource specification, so any drift on a known method is the first thing to inspect.
+
+## Possible next step
+
+For accurate cross assembly metrics on real solutions, add a loader that opens a `.sln` or `.csproj` through `Microsoft.Build.Locator` and `MSBuildWorkspace` and feeds the resulting compilations into the same metric code. That path requires a restored repository and the MSBuild packages, which is why the default here is the reference free file mode that runs anywhere.
