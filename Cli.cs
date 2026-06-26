@@ -8,7 +8,10 @@ public sealed record CliOptions(
     string? JsonPath,
     int Top,
     bool NoSemantic,
-    int MaxDegree);
+    int MaxDegree,
+    bool NoDedup,
+    IReadOnlyList<string> Exclude,
+    IReadOnlyDictionary<string, double> FailOn);
 
 public static class CliArgs
 {
@@ -22,6 +25,9 @@ public static class CliArgs
         int top = 10;
         bool noSemantic = false;
         int maxDegree = Environment.ProcessorCount;
+        bool noDedup = false;
+        var exclude = new List<string>();
+        var failOn = new Dictionary<string, double>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -47,6 +53,16 @@ public static class CliArgs
                     if (++i >= args.Length || !int.TryParse(args[i], out maxDegree) || maxDegree < 1)
                         return null;
                     break;
+                case "--no-dedup":
+                    noDedup = true;
+                    break;
+                case "--exclude":
+                    if (++i >= args.Length) return null;
+                    exclude.Add(args[i]);
+                    break;
+                case "--fail-on":
+                    if (++i >= args.Length || !TryParseFailOn(args[i], failOn)) return null;
+                    break;
                 case "-h":
                 case "--help":
                     return null;
@@ -56,13 +72,30 @@ public static class CliArgs
             }
         }
 
-        return path is null ? null : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree);
+        return path is null
+            ? null
+            : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree, noDedup, exclude, failOn);
+    }
+
+    private static readonly HashSet<string> FailOnMetrics =
+        new(StringComparer.OrdinalIgnoreCase) { "cyclomatic", "cognitive", "mi", "nesting", "lcom4", "coupling" };
+
+    private static bool TryParseFailOn(string spec, Dictionary<string, double> into)
+    {
+        var eq = spec.IndexOf('=');
+        if (eq <= 0) return false;
+        var metric = spec[..eq].Trim().ToLowerInvariant();
+        if (!FailOnMetrics.Contains(metric)) return false;
+        if (!double.TryParse(spec[(eq + 1)..], out var value)) return false;
+        into[metric] = value;
+        return true;
     }
 
     public static void PrintUsage()
     {
         Console.WriteLine("codemetrics <path> [--format console|json] [--json <file>] [--top N]");
-        Console.WriteLine("           [--no-semantic] [--max-degree N]");
+        Console.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
+        Console.WriteLine("           [--fail-on <metric>=<value>]");
         Console.WriteLine();
         Console.WriteLine("  <path>          directory or .cs file to analyze");
         Console.WriteLine("  --format        console (default) or json to stdout");
@@ -71,5 +104,9 @@ public static class CliArgs
         Console.WriteLine("  --no-semantic   skip type/namespace metrics; syntactic only, constant memory,");
         Console.WriteLine("                  no compilation (for very large repositories)");
         Console.WriteLine($"  --max-degree N  parallelism (default {Environment.ProcessorCount}, this machine)");
+        Console.WriteLine("  --no-dedup      do not collapse byte-identical files (dedup is on by default)");
+        Console.WriteLine("  --exclude <g>   skip paths matching glob (repeatable; substring if no wildcard)");
+        Console.WriteLine("  --fail-on <m>=<v>  exit non-zero if any finding breaches; repeatable.");
+        Console.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
     }
 }

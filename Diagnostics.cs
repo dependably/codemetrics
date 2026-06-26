@@ -1,0 +1,143 @@
+namespace CodeMetrics;
+
+/// <summary>
+/// Turns raw metrics into interpreted conclusions: per-metric severity bands, and a small rules
+/// engine that emits *named* diagnoses by combining metrics (a single high number is rarely a smell;
+/// the intersections are). Thresholds are deliberately conservative published defaults — tune here.
+/// </summary>
+public static class Diagnostics
+{
+    // ---- Per-metric severity bands (one number -> a band). ----
+
+    public static Severity Cyclomatic(int v)
+        => v >= 50 ? Severity.Critical : v >= 21 ? Severity.High : v >= 11 ? Severity.Medium : v >= 6 ? Severity.Low : Severity.None;
+
+    public static Severity Cognitive(int v)
+        => v >= 40 ? Severity.Critical : v >= 25 ? Severity.High : v >= 15 ? Severity.Medium : v >= 8 ? Severity.Low : Severity.None;
+
+    public static Severity Maintainability(double v)
+        => v < 10 ? Severity.Critical : v < 20 ? Severity.High : v < 40 ? Severity.Medium : v < 60 ? Severity.Low : Severity.None;
+
+    public static Severity Nesting(int v)
+        => v >= 6 ? Severity.High : v >= 4 ? Severity.Medium : v >= 3 ? Severity.Low : Severity.None;
+
+    public static Severity Lcom4(int v)
+        => v >= 8 ? Severity.High : v >= 4 ? Severity.Medium : v >= 2 ? Severity.Low : Severity.None;
+
+    public static Severity InRepoCoupling(int v)
+        => v >= 40 ? Severity.High : v >= 20 ? Severity.Medium : v >= 12 ? Severity.Low : Severity.None;
+
+    /// <summary>The worst per-metric band for a method — drives method ranking and the flagged-method list.</summary>
+    public static Severity MethodSeverity(MethodMetric m)
+        => Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex), Nesting(m.MaxNesting));
+
+    public static Severity Max(params Severity[] severities)
+    {
+        var worst = Severity.None;
+        foreach (var s in severities) if (s > worst) worst = s;
+        return worst;
+    }
+
+    // ---- Test-code detection: test classes legitimately have many independent methods (high LCOM4)
+    // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
+
+    public static bool IsTestContext(string file, string ns, string typeName)
+        => IsTestNamespace(ns)
+        || typeName.EndsWith("Tests", StringComparison.Ordinal)
+        || typeName.EndsWith("Specs", StringComparison.Ordinal)
+        || file.Replace('\\', '/').Contains("/tests/", StringComparison.OrdinalIgnoreCase)
+        || file.Replace('\\', '/').Contains("/test/", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsTestNamespace(string ns)
+    {
+        foreach (var seg in ns.Split('.'))
+            if (seg.Equals("Tests", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals("Test", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals("Testing", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // ---- Named diagnoses (combinations -> a labelled conclusion). ----
+
+    /// <summary>Method-level conclusion, or null if the method is unremarkable (or test code).</summary>
+    public static Diagnosis? ForMethod(MethodMetric m)
+    {
+        if (IsTestContext(m.File, m.Namespace, m.Type)) return null;
+        var loc = $"{System.IO.Path.GetFileName(m.File)}:{m.StartLine}";
+        var subject = $"{m.Type}.{m.Name}";
+
+        // Unmaintainable hotspot: complex *and* low maintainability — the genuinely risky case.
+        if ((m.Cyclomatic >= 21 || m.Cognitive >= 25) && m.MaintainabilityIndex < 30)
+            return new Diagnosis("complex-hotspot", "Unmaintainable hotspot",
+                Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex)),
+                subject, loc,
+                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
+
+        if (m.MaxNesting >= 4)
+            return new Diagnosis("deep-nesting", "Deeply nested method",
+                Nesting(m.MaxNesting), subject, loc,
+                $"max nesting depth {m.MaxNesting} (cognitive {m.Cognitive})");
+
+        if (m.Parameters >= 7)
+            return new Diagnosis("long-parameter-list", "Long parameter list",
+                m.Parameters >= 10 ? Severity.Medium : Severity.Low, subject, loc,
+                $"{m.Parameters} parameters — consider a parameter object");
+
+        var band = MethodSeverity(m);
+        if (band >= Severity.High)
+            return new Diagnosis("complex-method", "Complex method", band, subject, loc,
+                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
+
+        return null;
+    }
+
+    /// <summary>Zero or more type-level conclusions (none for test code).</summary>
+    public static IEnumerable<Diagnosis> ForType(TypeMetric t)
+    {
+        if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
+        var loc = System.IO.Path.GetFileName(t.File);
+
+        // God class: depends on much *and* is internally incohesive *and* non-trivial in size.
+        if (t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8)
+            yield return new Diagnosis("god-class", "God class",
+                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 ? Severity.High : Severity.Medium,
+                t.Name, loc,
+                $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
+
+        // Fragile base class: complex and widely inherited — changes ripple to subclasses.
+        else if (t.NumberOfChildren >= 3 && t.WeightedMethods >= 20)
+            yield return new Diagnosis("fragile-base", "Fragile base class",
+                t.NumberOfChildren >= 6 ? Severity.High : Severity.Medium,
+                t.Name, loc,
+                $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
+
+        // Low cohesion on its own (when not already flagged as a god class).
+        else if (t.Lcom4 >= 8)
+            yield return new Diagnosis("low-cohesion", "Low cohesion",
+                Severity.Medium, t.Name, loc,
+                $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");
+    }
+
+    /// <summary>Namespace-level conclusion, or null. Skips test namespaces and phantom tiny namespaces.</summary>
+    public static Diagnosis? ForNamespace(NamespaceMetric n)
+    {
+        if (IsTestNamespace(n.Name)) return null;
+        // Zone of pain: concrete and heavily depended-on, far from the main sequence — hard to change.
+        if (n.DistanceFromMainSequence >= 0.6 && n.AfferentCoupling >= 8 && n.Abstractness < 0.3 && n.TypeCount >= 3)
+            return new Diagnosis("architectural-rigidity", "Architectural rigidity (zone of pain)",
+                n.DistanceFromMainSequence >= 0.8 ? Severity.High : Severity.Medium,
+                n.Name, n.Name,
+                $"D {n.DistanceFromMainSequence:0.00}, Ca {n.AfferentCoupling}, abstractness {n.Abstractness:0.00} — concrete and widely depended on");
+
+        return null;
+    }
+
+    public static string Mark(Severity s) => s switch
+    {
+        Severity.Critical => "CRIT",
+        Severity.High => "HIGH",
+        Severity.Medium => "MED ",
+        Severity.Low => "low ",
+        _ => "    ",
+    };
+}

@@ -5,11 +5,18 @@ public static class ConsoleReporter
     public static void Write(AnalysisReport result, int top)
     {
         var s = result.Summary;
+        var meta = result.Meta;
 
         Line('=');
         Console.WriteLine("REPOSITORY SUMMARY");
         Line('=');
-        Console.WriteLine($"  files                  {s.Files}");
+        var fileLine = $"  files                  {meta.FilesAnalyzed} analyzed";
+        if (meta.DuplicatesSkipped > 0) fileLine += $", {meta.DuplicatesSkipped} duplicates skipped";
+        if (meta.ReadFailures > 0) fileLine += $", {meta.ReadFailures} unreadable";
+        if (meta.FilesDiscovered != meta.FilesAnalyzed) fileLine += $"  (of {meta.FilesDiscovered} discovered)";
+        Console.WriteLine(fileLine);
+        if (!meta.SemanticEnabled)
+            Console.WriteLine("  mode                   syntactic only (--no-semantic; type/namespace metrics skipped)");
         Console.WriteLine($"  types                  {s.Types}");
         Console.WriteLine($"  methods                {s.Methods}");
         Console.WriteLine($"  source lines           {s.TotalSloc}");
@@ -20,25 +27,30 @@ public static class ConsoleReporter
         Console.WriteLine($"  max cognitive          {s.MaxCognitive}");
         Console.WriteLine();
 
-        Table(
+        DiagnosesSection(result.Diagnoses);
+
+        MethodTable(
             "METHODS BY CYCLOMATIC COMPLEXITY",
             result.Offenders.ByCyclomatic,
-            m => (m.Cyclomatic.ToString(), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
+            m => m.Cyclomatic.ToString(),
+            m => Diagnostics.Cyclomatic(m.Cyclomatic));
 
-        Table(
+        MethodTable(
             "METHODS BY COGNITIVE COMPLEXITY",
             result.Offenders.ByCognitive,
-            m => (m.Cognitive.ToString(), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
+            m => m.Cognitive.ToString(),
+            m => Diagnostics.Cognitive(m.Cognitive));
 
-        Table(
+        MethodTable(
             "METHODS BY LOWEST MAINTAINABILITY INDEX",
             result.Offenders.ByLowestMaintainability,
-            m => (m.MaintainabilityIndex.ToString("0.0"), $"{m.Type}.{m.Name}", Where(m.File, m.StartLine)));
+            m => m.MaintainabilityIndex.ToString("0.0"),
+            m => Diagnostics.Maintainability(m.MaintainabilityIndex));
 
         Table(
-            "TYPES BY CLASS COUPLING",
-            result.Types.OrderByDescending(t => t.ClassCoupling).Take(top),
-            t => (t.ClassCoupling.ToString(), t.Name, t.Namespace));
+            "TYPES BY CLASS COUPLING  (in-repo / total)",
+            result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling).Take(top),
+            t => ($"{t.InRepoCoupling}/{t.ClassCoupling}", t.Name, t.Namespace));
 
         Table(
             "TYPES BY LACK OF COHESION (LCOM4)",
@@ -51,6 +63,49 @@ public static class ConsoleReporter
             t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace));
 
         NamespaceTable(result.Namespaces);
+    }
+
+    private static void DiagnosesSection(IReadOnlyList<Diagnosis> diagnoses)
+    {
+        Line('=');
+        Console.WriteLine("DIAGNOSES  (interpreted findings; severity-ranked)");
+        Line('=');
+        if (diagnoses.Count == 0)
+        {
+            Console.WriteLine("  none");
+            Console.WriteLine();
+            return;
+        }
+
+        int subjW = Math.Min(40, diagnoses.Max(d => d.Subject.Length));
+        int titleW = diagnoses.Max(d => d.Title.Length);
+        foreach (var d in diagnoses)
+            Console.WriteLine(
+                $"  {Diagnostics.Mark(d.Severity)}  {Clip(d.Title, titleW).PadRight(titleW)}  " +
+                $"{Clip(d.Subject, subjW).PadRight(subjW)}  {d.Detail}");
+        Console.WriteLine();
+    }
+
+    private static void MethodTable(
+        string title, IReadOnlyList<MethodMetric> rows, Func<MethodMetric, string> value, Func<MethodMetric, Severity> severity)
+    {
+        Line('=');
+        Console.WriteLine(title);
+        Line('=');
+        if (rows.Count == 0)
+        {
+            Console.WriteLine("  none");
+            Console.WriteLine();
+            return;
+        }
+
+        int w = rows.Max(m => value(m).Length);
+        int nameW = Math.Min(48, rows.Max(m => $"{m.Type}.{m.Name}".Length));
+        foreach (var m in rows)
+            Console.WriteLine(
+                $"  {Diagnostics.Mark(severity(m))} {value(m).PadLeft(w)}  " +
+                $"{Clip($"{m.Type}.{m.Name}", nameW).PadRight(nameW)}  {Where(m.File, m.StartLine)}");
+        Console.WriteLine();
     }
 
     private static void Table<T>(string title, IEnumerable<T> rows, Func<T, (string, string, string)> select)

@@ -26,6 +26,8 @@ public sealed class RepositoryAnalyzer
     /// Streams every <see cref="MethodMetric"/> as it is produced (used by the JSON writer). May be
     /// invoked concurrently from worker threads, so an implementation must be thread-safe.
     /// </summary>
+    private const int SchemaVersion = 1;
+
     public AnalysisReport Analyze(CliOptions options, Action<MethodMetric>? methodSink = null)
     {
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxDegree) };
@@ -40,18 +42,27 @@ public sealed class RepositoryAnalyzer
     private AnalysisReport AnalyzeSyntactic(
         CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
     {
-        var global = new ThreadState(options.Top);
-        var gate = new object();
+        var global = new ThreadState(options.Top, options.FailOn);
+        var merge = new object();
+        var counters = new Counters();
+        var seen = options.NoDedup ? null : new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
 
         Parallel.ForEach(
-            EnumerateFiles(options.Path),
+            EnumerateFiles(options.Path, options.Exclude),
             parallel,
-            () => new ThreadState(options.Top),
+            () => new ThreadState(options.Top, options.FailOn),
             (file, _, local) =>
             {
+                Interlocked.Increment(ref counters.Discovered);
                 string source;
                 try { source = File.ReadAllText(file); }
-                catch { return local; }
+                catch { Interlocked.Increment(ref counters.ReadFailures); return local; }
+
+                if (seen is not null && !seen.TryAdd(ContentHash(source), 0))
+                {
+                    Interlocked.Increment(ref counters.Duplicates);
+                    return local;
+                }
 
                 var tree = CSharpSyntaxTree.ParseText(source, path: file);
                 ProcessMethods(tree.GetRoot(), tree.FilePath, model: null, local, types: null, methodSink);
@@ -59,10 +70,13 @@ public sealed class RepositoryAnalyzer
                 local.FileCount++;
                 return local;
             },
-            local => { lock (gate) global.Merge(local); });
+            local => { lock (merge) global.Merge(local); });
 
         var summary = global.BuildSummary(typeCount: 0);
-        return new AnalysisReport(summary, global.Offenders(), Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>());
+        var diagnoses = BuildDiagnoses(global.Flagged(), Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>());
+        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches);
+        return new AnalysisReport(meta, summary, global.Offenders(),
+            Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>(), diagnoses);
     }
 
     // ---- Semantic tier: one compilation, models extracted-and-released, parallel over trees. ----
@@ -70,21 +84,21 @@ public sealed class RepositoryAnalyzer
     private AnalysisReport AnalyzeSemantic(
         CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
     {
-        var trees = ParseTrees(options.Path);
+        var (trees, counters) = ParseTrees(options);
         var compilation = CSharpCompilation.Create(
             "repo",
             trees,
             LoadReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-        var global = new ThreadState(options.Top);
+        var global = new ThreadState(options.Top, options.FailOn);
         var types = new Dictionary<string, TypeData>();
-        var gate = new object();
+        var merge = new object();
 
         Parallel.ForEach(
             trees,
             parallel,
-            () => (state: new ThreadState(options.Top), types: new Dictionary<string, TypeData>()),
+            () => (state: new ThreadState(options.Top, options.FailOn), types: new Dictionary<string, TypeData>()),
             (tree, _, local) =>
             {
                 var model = compilation.GetSemanticModel(tree);
@@ -99,7 +113,7 @@ public sealed class RepositoryAnalyzer
             },
             local =>
             {
-                lock (gate)
+                lock (merge)
                 {
                     global.Merge(local.state);
                     foreach (var (key, data) in local.types)
@@ -112,7 +126,64 @@ public sealed class RepositoryAnalyzer
 
         var (typeMetrics, namespaceMetrics) = Reduce(types);
         var summary = global.BuildSummary(typeMetrics.Count);
-        return new AnalysisReport(summary, global.Offenders(), typeMetrics, namespaceMetrics);
+        int typeGateBreaches = CountTypeGateBreaches(typeMetrics, options.FailOn);
+        var diagnoses = BuildDiagnoses(global.Flagged(), typeMetrics, namespaceMetrics);
+        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + typeGateBreaches);
+        return new AnalysisReport(meta, summary, global.Offenders(), typeMetrics, namespaceMetrics, diagnoses);
+    }
+
+    private static Meta BuildMeta(CliOptions options, Counters counters, int analyzed, int gateBreaches)
+        => new(
+            "codemetrics",
+            typeof(RepositoryAnalyzer).Assembly.GetName().Version?.ToString() ?? "0.0.0",
+            SchemaVersion,
+            options.Path,
+            !options.NoSemantic,
+            options.MaxDegree,
+            counters.Discovered,
+            analyzed,
+            counters.Duplicates,
+            counters.ReadFailures,
+            gateBreaches);
+
+    /// <summary>Method diagnoses come from the flagged set; type/namespace from the full (O(types)) lists.</summary>
+    private static IReadOnlyList<Diagnosis> BuildDiagnoses(
+        IReadOnlyList<MethodMetric> flagged,
+        IReadOnlyList<TypeMetric> types,
+        IReadOnlyList<NamespaceMetric> namespaces)
+    {
+        var list = new List<Diagnosis>();
+        foreach (var m in flagged)
+            if (Diagnostics.ForMethod(m) is { } d) list.Add(d);
+        foreach (var t in types)
+            list.AddRange(Diagnostics.ForType(t));
+        foreach (var n in namespaces)
+            if (Diagnostics.ForNamespace(n) is { } d) list.Add(d);
+
+        return list
+            .OrderByDescending(d => d.Severity)
+            .ThenBy(d => d.Kind, StringComparer.Ordinal)
+            .ThenBy(d => d.Subject, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static int CountTypeGateBreaches(IReadOnlyList<TypeMetric> types, IReadOnlyDictionary<string, double> failOn)
+    {
+        if (failOn.Count == 0) return 0;
+        int breaches = 0;
+        foreach (var t in types)
+        {
+            if (failOn.TryGetValue("lcom4", out var lc) && t.Lcom4 > lc) breaches++;
+            if (failOn.TryGetValue("coupling", out var cp) && t.InRepoCoupling > cp) breaches++;
+        }
+        return breaches;
+    }
+
+    private sealed class Counters
+    {
+        public int Discovered;
+        public int Duplicates;
+        public int ReadFailures;
     }
 
     // ---- Per-method syntactic extraction (identical in both tiers; rollup only when a model exists). ----
@@ -160,7 +231,7 @@ public sealed class RepositoryAnalyzer
         int line = decl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
         return new MethodMetric(name, typeName, ns, filePath, line, sloc, parameters,
-            bm.Cyclomatic, bm.Cognitive, Math.Round(bm.HalsteadVolume, 1), mi);
+            bm.Cyclomatic, bm.Cognitive, Math.Round(bm.HalsteadVolume, 1), mi, bm.MaxNesting);
     }
 
     private static void Emit(MethodMetric metric, ThreadState state, Action<MethodMetric>? sink)
@@ -342,7 +413,8 @@ public sealed class RepositoryAnalyzer
                 data.WeightedMethods,
                 data.DepthOfInheritance,
                 childCount.GetValueOrDefault(data.Key),
-                data.ReferencedKeys.Count,
+                data.ReferencedKeys.Count, // total class coupling (incl. external types)
+                edges.Count,                // in-repo coupling (the actionable subset)
                 Lcom4(data.LcomMethods),
                 avgMi));
         }
@@ -457,22 +529,41 @@ public sealed class RepositoryAnalyzer
         return result.OrderBy(n => n.Name).ToList();
     }
 
-    // ---- File discovery / references (unchanged). ----
+    // ---- File discovery / references. ----
 
-    private static List<SyntaxTree> ParseTrees(string path)
+    private (List<SyntaxTree> Trees, Counters Counts) ParseTrees(CliOptions options)
     {
         var trees = new List<SyntaxTree>();
-        foreach (var file in EnumerateFiles(path))
+        var counts = new Counters();
+        var seen = options.NoDedup ? null : new HashSet<string>();
+
+        foreach (var file in EnumerateFiles(options.Path, options.Exclude))
         {
+            counts.Discovered++;
             string source;
             try { source = File.ReadAllText(file); }
-            catch { continue; }
+            catch { counts.ReadFailures++; continue; }
+
+            if (seen is not null && !seen.Add(ContentHash(source)))
+            {
+                counts.Duplicates++;
+                continue;
+            }
+
             trees.Add(CSharpSyntaxTree.ParseText(source, path: file));
         }
-        return trees;
+        return (trees, counts);
     }
 
-    private static IEnumerable<string> EnumerateFiles(string path)
+    // Directories that are never source-of-record (build output, caches, vendored / nested checkouts).
+    // The nested-worktree case (`/.claude/`) is what makes a repo look 50x bigger than it is.
+    private static readonly string[] DefaultExcludes =
+    {
+        "/bin/", "/obj/", "/.git/", "/.claude/", "/node_modules/",
+        "/packages/", "/.vs/", "/.idea/", "/TestResults/", "/artifacts/",
+    };
+
+    private static IEnumerable<string> EnumerateFiles(string path, IReadOnlyList<string> excludes)
     {
         if (File.Exists(path) && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             return new[] { path };
@@ -480,18 +571,42 @@ public sealed class RepositoryAnalyzer
             return Array.Empty<string>();
 
         return Directory.EnumerateFiles(path, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !IsExcluded(f));
+            .Where(f => !IsExcluded(f, excludes));
     }
 
-    private static bool IsExcluded(string file)
+    private static bool IsExcluded(string file, IReadOnlyList<string> excludes)
     {
         var p = file.Replace('\\', '/');
-        if (p.Contains("/bin/") || p.Contains("/obj/") || p.Contains("/.git/")) return true;
+        foreach (var d in DefaultExcludes)
+            if (p.Contains(d)) return true;
 
         var name = Path.GetFileName(file);
-        return name.EndsWith(".g.cs") || name.EndsWith(".g.i.cs")
-            || name.EndsWith(".Designer.cs") || name.EndsWith(".AssemblyInfo.cs");
+        if (name.EndsWith(".g.cs") || name.EndsWith(".g.i.cs")
+            || name.EndsWith(".Designer.cs") || name.EndsWith(".AssemblyInfo.cs")) return true;
+
+        foreach (var pattern in excludes)
+            if (MatchesGlob(p, pattern)) return true;
+
+        return false;
     }
+
+    /// <summary>Minimal glob: no wildcard = substring match (handy for dir names); else `*`/`**` globbing.</summary>
+    private static bool MatchesGlob(string normalizedPath, string pattern)
+    {
+        pattern = pattern.Replace('\\', '/');
+        if (!pattern.Contains('*'))
+            return normalizedPath.Contains(pattern, StringComparison.OrdinalIgnoreCase);
+
+        var regex = "^.*" + System.Text.RegularExpressions.Regex.Escape(pattern)
+            .Replace("\\*\\*", ".*").Replace("\\*", "[^/]*") + ".*$";
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            normalizedPath, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>Stable content fingerprint for duplicate collapsing (worktrees, vendored copies).</summary>
+    private static string ContentHash(string source)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(source)));
 
     private static IReadOnlyList<MetadataReference> LoadReferences()
     {
@@ -581,16 +696,22 @@ public sealed class RepositoryAnalyzer
         public int MaxCognitive;
         public int FileCount;
         public int TotalSloc;
+        public int GateBreaches;
 
         private readonly TopN _byCyclomatic;
         private readonly TopN _byCognitive;
         private readonly TopN _byLowestMi;
+        private readonly TopN _flagged;
+        private readonly IReadOnlyDictionary<string, double> _failOn;
 
-        public ThreadState(int top)
+        public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
         {
             _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
             _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
             _byLowestMi = new TopN(top, m => m.MaintainabilityIndex, largest: false);
+            // Candidate pool for method-level diagnoses — keep the worst few dozen by severity band.
+            _flagged = new TopN(Math.Max(50, top), m => (double)Diagnostics.MethodSeverity(m), largest: true);
+            _failOn = failOn;
         }
 
         public void Add(MethodMetric m)
@@ -604,6 +725,17 @@ public sealed class RepositoryAnalyzer
             _byCyclomatic.Add(m);
             _byCognitive.Add(m);
             _byLowestMi.Add(m);
+            if (Diagnostics.MethodSeverity(m) >= Severity.Medium) _flagged.Add(m);
+            EvalGate(m);
+        }
+
+        private void EvalGate(MethodMetric m)
+        {
+            if (_failOn.Count == 0) return;
+            if (_failOn.TryGetValue("cyclomatic", out var cy) && m.Cyclomatic > cy) GateBreaches++;
+            if (_failOn.TryGetValue("cognitive", out var co) && m.Cognitive > co) GateBreaches++;
+            if (_failOn.TryGetValue("nesting", out var ne) && m.MaxNesting > ne) GateBreaches++;
+            if (_failOn.TryGetValue("mi", out var mi) && m.MaintainabilityIndex < mi) GateBreaches++;
         }
 
         public void Merge(ThreadState other)
@@ -616,10 +748,17 @@ public sealed class RepositoryAnalyzer
             if (other.MaxCognitive > MaxCognitive) MaxCognitive = other.MaxCognitive;
             FileCount += other.FileCount;
             TotalSloc += other.TotalSloc;
+            GateBreaches += other.GateBreaches;
             foreach (var m in other._byCyclomatic.Items) _byCyclomatic.Add(m);
             foreach (var m in other._byCognitive.Items) _byCognitive.Add(m);
             foreach (var m in other._byLowestMi.Items) _byLowestMi.Add(m);
+            foreach (var m in other._flagged.Items) _flagged.Add(m);
         }
+
+        public IReadOnlyList<MethodMetric> Flagged() => _flagged.Items
+            .OrderByDescending(m => Diagnostics.MethodSeverity(m))
+            .ThenBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.StartLine)
+            .ToList();
 
         public OffenderTables Offenders() => new(
             _byCyclomatic.Items

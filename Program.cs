@@ -40,6 +40,13 @@ if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonP
 if (options.Format == OutputFormat.Console)
     ConsoleReporter.Write(report, options.Top);
 
+// CI gate: non-zero exit when --fail-on thresholds are breached.
+if (options.FailOn.Count > 0 && report.Meta.GateBreaches > 0)
+{
+    Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
+    return 2;
+}
+
 return 0;
 
 /// <summary>
@@ -84,8 +91,11 @@ sealed class JsonResultStream
         _writer.WriteEndArray();
         WriteArray("Types", report.Types);
         WriteArray("Namespaces", report.Namespaces);
+        WriteArray("Diagnoses", report.Diagnoses);
         _writer.WritePropertyName("Summary");
         JsonSerializer.Serialize(_writer, report.Summary, ElementOptions);
+        _writer.WritePropertyName("Meta");
+        JsonSerializer.Serialize(_writer, report.Meta, ElementOptions);
         _writer.WriteEndObject();
         _writer.Flush();
         _stream.Write("\n"u8);

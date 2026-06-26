@@ -4,8 +4,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CodeMetrics;
 
-/// <summary>The three body-level syntactic complexity numbers, computed together in one walk.</summary>
-public readonly record struct BodyMetrics(int Cyclomatic, int Cognitive, double HalsteadVolume);
+/// <summary>The body-level syntactic complexity numbers, computed together in one walk.</summary>
+public readonly record struct BodyMetrics(int Cyclomatic, int Cognitive, double HalsteadVolume, int MaxNesting);
 
 public static class Complexity
 {
@@ -18,7 +18,7 @@ public static class Complexity
     /// </summary>
     public static BodyMetrics Compute(SyntaxNode? body)
     {
-        if (body is null) return new BodyMetrics(1, 0, 0);
+        if (body is null) return new BodyMetrics(1, 0, 0, 0);
 
         int cyclomatic = 1;
         int logicalSequences = 0;
@@ -55,7 +55,7 @@ public static class Complexity
         walker.WalkChildren(body, 0);
         int cognitive = walker.Complexity + logicalSequences;
 
-        return new BodyMetrics(cyclomatic, cognitive, Halstead.Volume(body));
+        return new BodyMetrics(cyclomatic, cognitive, Halstead.Volume(body), walker.MaxNesting);
     }
 
     public static int Cyclomatic(SyntaxNode? body) => Compute(body).Cyclomatic;
@@ -65,9 +65,11 @@ public static class Complexity
     private sealed class CognitiveWalker
     {
         public int Complexity;
+        public int MaxNesting;
 
         public void WalkChildren(SyntaxNode node, int nesting)
         {
+            if (nesting > MaxNesting) MaxNesting = nesting;
             foreach (var child in node.ChildNodes())
                 Walk(child, nesting);
         }

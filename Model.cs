@@ -11,7 +11,8 @@ public sealed record MethodMetric(
     int Cyclomatic,
     int Cognitive,
     double HalsteadVolume,
-    double MaintainabilityIndex);
+    double MaintainabilityIndex,
+    int MaxNesting);
 
 public sealed record TypeMetric(
     string Name,
@@ -26,6 +27,7 @@ public sealed record TypeMetric(
     int DepthOfInheritance,
     int NumberOfChildren,
     int ClassCoupling,
+    int InRepoCoupling,
     int Lcom4,
     double AverageMaintainabilityIndex);
 
@@ -60,13 +62,44 @@ public sealed record OffenderTables(
     IReadOnlyList<MethodMetric> ByCognitive,
     IReadOnlyList<MethodMetric> ByLowestMaintainability);
 
+/// <summary>Five-level severity used for both per-metric bands and named diagnoses.</summary>
+public enum Severity { None, Low, Medium, High, Critical }
+
+/// <summary>
+/// A named, interpreted finding produced by combining metrics (e.g. "god class" = high in-repo
+/// coupling + low cohesion). This is the tool's *conclusion*, distinct from the raw numbers.
+/// </summary>
+public sealed record Diagnosis(
+    string Kind,
+    string Title,
+    Severity Severity,
+    string Subject,
+    string Location,
+    string Detail);
+
+/// <summary>Run metadata: lets a JSON consumer interpret the document (mode, options, file counts).</summary>
+public sealed record Meta(
+    string Tool,
+    string ToolVersion,
+    int SchemaVersion,
+    string Path,
+    bool SemanticEnabled,
+    int MaxDegree,
+    int FilesDiscovered,
+    int FilesAnalyzed,
+    int DuplicatesSkipped,
+    int ReadFailures,
+    int GateBreaches);
+
 /// <summary>
 /// What the analyzer returns for in-memory consumption (the console report). It holds bounded data
-/// only: the summary, the top-N method tables, and the per-type / per-namespace records (O(types)).
-/// The exhaustive per-method records go out through the JSON sink, not this object.
+/// only: meta, the summary, the top-N method tables, the per-type / per-namespace records (O(types)),
+/// and the interpreted diagnoses. The exhaustive per-method records go out through the JSON sink.
 /// </summary>
 public sealed record AnalysisReport(
+    Meta Meta,
     RepoSummary Summary,
     OffenderTables Offenders,
     IReadOnlyList<TypeMetric> Types,
-    IReadOnlyList<NamespaceMetric> Namespaces);
+    IReadOnlyList<NamespaceMetric> Namespaces,
+    IReadOnlyList<Diagnosis> Diagnoses);

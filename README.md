@@ -39,12 +39,17 @@ dotnet tool uninstall --global MoonLitLabs.CodeMetrics
 ## Usage
 
 ```
-codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic] [--max-degree N]
+codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic]
+            [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]
 ```
 
 The analysis runs in parallel and streams its per method output, so it stays fast and flat on memory as repositories grow. `--max-degree` caps the worker count, which defaults to the number of processors.
 
 The semantic metrics need a single compilation over every file, so that pass keeps all parsed files in memory. For very large repositories `--no-semantic` skips the compilation entirely and emits only the syntactic metrics (cyclomatic, cognitive, Halstead, source lines, maintainability index), which runs in constant memory with no upper bound on repository size. The type and namespace tables are empty in that mode.
+
+Byte-identical files are collapsed by default so that vendored copies and git worktrees do not multiply every finding; pass `--no-dedup` to keep them. Build output, `.git`, `node_modules`, and nested checkouts under `.claude` are skipped automatically, and `--exclude <glob>` skips more (repeatable; a pattern with no wildcard matches as a substring, so `--exclude /test/` drops a whole tree).
+
+`--fail-on <metric>=<value>` turns the tool into a CI gate: the process exits non-zero when any finding breaches the threshold. Repeatable. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
 
 Examples:
 
@@ -54,9 +59,12 @@ codemetrics ./src --top 20
 codemetrics ./src --json metrics.json
 codemetrics ./src --format json > metrics.json
 codemetrics ./huge-monorepo --no-semantic --json metrics.json
+codemetrics ./src --fail-on cyclomatic=25 --fail-on mi=20
 ```
 
-The console view prints a repository summary followed by worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record for piping into a dashboard or a CI gate.
+The console view prints a repository summary, a severity-ranked **diagnoses** section, then worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling shown as in-repo/total, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record, plus the diagnoses and a `Meta` block (tool/schema version, mode, file counts, gate breaches) for piping into a dashboard or a CI gate.
+
+Diagnoses are the tool's interpreted conclusions: rather than only ranking raw numbers, it combines metrics into named findings — *god class* (high in-repo coupling and low cohesion), *fragile base class* (complex and widely inherited), *unmaintainable hotspot*, *deeply nested method*, *low cohesion*, and *architectural rigidity* (a concrete, heavily depended-on namespace far from the main sequence). Each finding carries a severity (low, medium, high, critical). Test code is detected and excluded from diagnoses so its naturally high LCOM4 and broad coupling do not drown out production findings; its raw metrics still appear in the tables.
 
 ## What each metric means
 
