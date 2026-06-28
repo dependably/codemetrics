@@ -617,7 +617,12 @@ public sealed class RepositoryAnalyzer
         {
             if (p.Length == 0) continue;
             try { refs.Add(MetadataReference.CreateFromFile(p)); }
-            catch { }
+            catch (Exception ex)
+            {
+                // Best-effort: a TPA entry that is not a loadable managed assembly is skipped,
+                // but the failure is surfaced on stderr rather than silently swallowed.
+                Console.Error.WriteLine($"codemetrics: skipped reference '{p}': {ex.Message}");
+            }
         }
         return refs;
     }

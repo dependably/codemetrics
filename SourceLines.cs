@@ -23,17 +23,28 @@ public static class SourceLines
         return count == 0 ? 1 : count;
     }
 
+    // Coefficients of the original (Welker/SEI) Maintainability Index formula,
+    // then linearly rescaled from its open-ended range onto a 0..100 percentage
+    // (the Visual Studio convention). These are fixed definitional constants.
+    private const double MiIntercept = 171.0;
+    private const double MiVolumeWeight = 5.2;
+    private const double MiCyclomaticWeight = 0.23;
+    private const double MiLocWeight = 16.2;
+    private const double MiPercentScale = 100.0;
+    private const double MinVolume = 1.0;
+    private const double MinNormalized = 0.0;
+
     public static double MaintainabilityIndex(double halsteadVolume, int cyclomatic, int sloc)
     {
-        double volume = Math.Max(1.0, halsteadVolume);
+        double volume = Math.Max(MinVolume, halsteadVolume);
         int loc = Math.Max(1, sloc);
 
-        double raw = 171.0
-            - 5.2 * Math.Log(volume)
-            - 0.23 * cyclomatic
-            - 16.2 * Math.Log(loc);
+        double raw = MiIntercept
+            - MiVolumeWeight * Math.Log(volume)
+            - MiCyclomaticWeight * cyclomatic
+            - MiLocWeight * Math.Log(loc);
 
-        double normalized = Math.Max(0.0, raw * 100.0 / 171.0);
-        return Math.Round(Math.Min(100.0, normalized), 1);
+        double normalized = Math.Max(MinNormalized, raw * MiPercentScale / MiIntercept);
+        return Math.Round(Math.Min(MiPercentScale, normalized), 1);
     }
 }

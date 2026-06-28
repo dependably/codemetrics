@@ -12,7 +12,11 @@ public class CodeMetricsConfigTests : IDisposable
         Directory.CreateDirectory(_dir);
     }
 
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); }
+        catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {_dir}: {ex.Message}"); }
+    }
 
     private string Write(string name, string content)
     {

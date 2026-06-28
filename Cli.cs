@@ -16,6 +16,9 @@ public sealed record CliOptions(
 
 public static class CliArgs
 {
+    // Default number of rows per console offender table (overridable via --top).
+    private const int DefaultTopRows = 10;
+
     public static CliOptions? Parse(string[] args)
     {
         if (args.Length == 0) return null;
@@ -23,7 +26,7 @@ public static class CliArgs
         string? path = null;
         var format = OutputFormat.Console;
         string? jsonPath = null;
-        int top = 10;
+        int top = DefaultTopRows;
         bool noSemantic = false;
         int maxDegree = Environment.ProcessorCount;
         bool noDedup = false;

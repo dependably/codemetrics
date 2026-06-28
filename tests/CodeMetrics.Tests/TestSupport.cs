@@ -38,7 +38,8 @@ internal static class TestSupport
         }
         finally
         {
-            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {dir}: {ex.Message}"); }
         }
     }
 
