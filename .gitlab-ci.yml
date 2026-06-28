@@ -9,7 +9,7 @@
 # Flow:  test  →  pack  →  sbom  →  sbom-publish  →  publish (manual, default branch only)
 #                                                 ↘  mirror-to-github (manual, default branch only)
 #
-#   test            build + smoke run (analyze this repo's own source), format (advisory),
+#   test            build + xUnit tests (tests/CodeMetrics.Tests), format (advisory),
 #                   secret + SAST + Sonar scans
 #   pack            `dotnet pack` the .nupkg tool, kept as a job artifact
 #   sbom            CycloneDX SBOM (every pipeline), kept as an artifact
@@ -21,9 +21,8 @@
 #   REGISTRY_URL, REGISTRY_KEY, dependencyTrack_url, dependencyTrack_token,
 #   SNYK_TOKEN, SONAR_HOST_URL, SONAR_TOKEN, GITHUB_TOKEN  (see nuget-check for details)
 #
-# TODO(suite): codemetrics has no test project and no packages.lock.json. The "test" job
-# smoke-runs the tool; add real tests + a committed lock file (and `--locked-mode`) to
-# reach the suite bar.
+# TODO(suite): codemetrics has no committed packages.lock.json yet; add one (and
+# `--locked-mode`) to reach the suite supply-chain bar.
 
 workflow:
   rules:
@@ -57,6 +56,7 @@ variables:
     key:
       files:
         - CodeMetrics.csproj
+        - tests/CodeMetrics.Tests/CodeMetrics.Tests.csproj
     paths:
       - .nuget/packages/
 
@@ -64,11 +64,8 @@ build-test:
   stage: test
   <<: *dotnet_cache
   script:
-    - dotnet restore CodeMetrics.csproj
-    - dotnet build CodeMetrics.csproj -c Release --no-restore
-    # No unit-test project yet — smoke-test the tool by analyzing this repo's own source.
-    # No --fail-on, so a clean exit means the analyzer ran end to end.
-    - dotnet run --project CodeMetrics.csproj -c Release --no-build -- . --no-semantic
+    # Build + run the xUnit suite (main project + tests/CodeMetrics.Tests) via the solution.
+    - dotnet test CodeMetrics.slnx -c Release
 
 # Advisory: codemetrics' own source has not been run through `dotnet format`.
 format:

@@ -6,7 +6,7 @@
 #
 #   secret-scan   TruffleHog verified-secret scan (same pinned digest as the suite)
 #   format        `dotnet format --verify-no-changes` (advisory: continue-on-error)
-#   build-test    restore + build + smoke run (analyze this repo's own source)
+#   build-test    restore + build + xUnit tests (tests/CodeMetrics.Tests)
 #   release       (tags v* only) pack, SLSA build provenance (keyless OIDC), publish — L2
 name: CI
 
@@ -73,10 +73,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet restore CodeMetrics.csproj
-      - run: dotnet build CodeMetrics.csproj -c Release --no-restore
-      # Smoke test: run the analyzer over this repo's own source.
-      - run: dotnet run --project CodeMetrics.csproj -c Release --no-build -- . --no-semantic
+      # Build + run the xUnit suite (main project + tests/CodeMetrics.Tests) via the solution.
+      - run: dotnet test CodeMetrics.slnx -c Release
 
   release:
     needs: [secret-scan, build-test]
