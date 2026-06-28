@@ -116,6 +116,6 @@ public static class CliArgs
         Console.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
         Console.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
         Console.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
-        Console.WriteLine("                  --fail-on/--exclude override/extend it. See SUITE.md for schema.");
+        Console.WriteLine("                  --fail-on/--exclude override/extend it.");
     }
 }

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`codemetrics` is a .NET 10 global tool that points at a C# repository and computes quantitative code-quality metrics (cyclomatic/cognitive complexity, Halstead volume, maintainability index, depth of inheritance, class coupling, LCOM4, and the Robert Martin namespace metrics). It is a single-project console app built on Roslyn (`Microsoft.CodeAnalysis.CSharp`). Package id `Dependably.CodeMetrics`, command name `codemetrics`. Part of the Dependably suite (see SUITE.md).
+`codemetrics` is a .NET 10 global tool that points at a C# repository and computes quantitative code-quality metrics (cyclomatic/cognitive complexity, Halstead volume, maintainability index, depth of inheritance, class coupling, LCOM4, and the Robert Martin namespace metrics). It is a single-project console app built on Roslyn (`Microsoft.CodeAnalysis.CSharp`). Package id `Dependably.CodeMetrics`, command name `codemetrics`. Part of the Dependably suite.
 
 ## Commands
 

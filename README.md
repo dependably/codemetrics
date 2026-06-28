@@ -95,8 +95,7 @@ config's globs.
 }
 ```
 
-This lets a repo commit its CI gate thresholds instead of repeating `--fail-on` flags. See
-`SUITE.md` for the full suite-wide schema.
+This lets a repo commit its CI gate thresholds instead of repeating `--fail-on` flags.
 
 ## What each metric means
 
