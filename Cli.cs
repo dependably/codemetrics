@@ -11,7 +11,8 @@ public sealed record CliOptions(
     int MaxDegree,
     bool NoDedup,
     IReadOnlyList<string> Exclude,
-    IReadOnlyDictionary<string, double> FailOn);
+    IReadOnlyDictionary<string, double> FailOn,
+    string? ConfigPath);
 
 public static class CliArgs
 {
@@ -28,6 +29,7 @@ public static class CliArgs
         bool noDedup = false;
         var exclude = new List<string>();
         var failOn = new Dictionary<string, double>();
+        string? configPath = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -63,6 +65,10 @@ public static class CliArgs
                 case "--fail-on":
                     if (++i >= args.Length || !TryParseFailOn(args[i], failOn)) return null;
                     break;
+                case "--config":
+                    if (++i >= args.Length) return null;
+                    configPath = args[i];
+                    break;
                 case "-h":
                 case "--help":
                     return null;
@@ -74,7 +80,7 @@ public static class CliArgs
 
         return path is null
             ? null
-            : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree, noDedup, exclude, failOn);
+            : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree, noDedup, exclude, failOn, configPath);
     }
 
     private static readonly HashSet<string> FailOnMetrics =
@@ -108,5 +114,8 @@ public static class CliArgs
         Console.WriteLine("  --exclude <g>   skip paths matching glob (repeatable; substring if no wildcard)");
         Console.WriteLine("  --fail-on <m>=<v>  exit non-zero if any finding breaches; repeatable.");
         Console.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
+        Console.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
+        Console.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
+        Console.WriteLine("                  --fail-on/--exclude override/extend it. See SUITE.md for schema.");
     }
 }

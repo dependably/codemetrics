@@ -42,11 +42,16 @@ public static class Diagnostics
     // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
 
     public static bool IsTestContext(string file, string ns, string typeName)
-        => IsTestNamespace(ns)
-        || typeName.EndsWith("Tests", StringComparison.Ordinal)
-        || typeName.EndsWith("Specs", StringComparison.Ordinal)
-        || file.Replace('\\', '/').Contains("/tests/", StringComparison.OrdinalIgnoreCase)
-        || file.Replace('\\', '/').Contains("/test/", StringComparison.OrdinalIgnoreCase);
+    {
+        if (IsTestNamespace(ns)
+            || typeName.EndsWith("Tests", StringComparison.Ordinal)
+            || typeName.EndsWith("Specs", StringComparison.Ordinal)) return true;
+
+        // Prepend a slash so a path that *starts* with a test segment ("tests/Foo.cs") matches too.
+        var p = "/" + file.Replace('\\', '/');
+        return p.Contains("/tests/", StringComparison.OrdinalIgnoreCase)
+            || p.Contains("/test/", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static bool IsTestNamespace(string ns)
     {

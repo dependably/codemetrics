@@ -20,7 +20,7 @@ From the project folder:
 
 ```
 dotnet pack -c Release
-dotnet tool install --global --add-source ./bin/Release MoonLitLabs.CodeMetrics
+dotnet tool install --global --add-source ./bin/Release Dependably.CodeMetrics
 ```
 
 Or run it without installing:
@@ -32,8 +32,8 @@ dotnet run -- /path/to/repo
 To update or remove the installed tool:
 
 ```
-dotnet tool update --global --add-source ./bin/Release MoonLitLabs.CodeMetrics
-dotnet tool uninstall --global MoonLitLabs.CodeMetrics
+dotnet tool update --global --add-source ./bin/Release Dependably.CodeMetrics
+dotnet tool uninstall --global Dependably.CodeMetrics
 ```
 
 ## Usage
@@ -41,6 +41,7 @@ dotnet tool uninstall --global MoonLitLabs.CodeMetrics
 ```
 codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic]
             [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]
+            [--config <file>]
 ```
 
 The analysis runs in parallel and streams its per method output, so it stays fast and flat on memory as repositories grow. `--max-degree` caps the worker count, which defaults to the number of processors.
@@ -50,6 +51,17 @@ The semantic metrics need a single compilation over every file, so that pass kee
 Byte-identical files are collapsed by default so that vendored copies and git worktrees do not multiply every finding; pass `--no-dedup` to keep them. Build output, `.git`, `node_modules`, and nested checkouts under `.claude` are skipped automatically, and `--exclude <glob>` skips more (repeatable; a pattern with no wildcard matches as a substring, so `--exclude /test/` drops a whole tree).
 
 `--fail-on <metric>=<value>` turns the tool into a CI gate: the process exits non-zero when any finding breaches the threshold. Repeatable. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
+
+Gate thresholds and excludes can also be set once in a `.dependably-check` file (the config shared across the Dependably suite) instead of repeating flags. codemetrics reads the `codemetrics` section; the file is auto-discovered by walking up from the analyzed path to the repo root, or pointed at with `--config <file>`. Command-line flags win: `--fail-on` overrides a threshold for the same metric, and `--exclude` adds to the configured globs.
+
+```json
+{
+  "codemetrics": {
+    "failOn":  { "cyclomatic": 25, "cognitive": 30, "coupling": 20, "mi": 20 },
+    "exclude": ["**/Generated/**", "Migrations"]
+  }
+}
+```
 
 Examples:
 
@@ -65,6 +77,26 @@ codemetrics ./src --fail-on cyclomatic=25 --fail-on mi=20
 The console view prints a repository summary, a severity-ranked **diagnoses** section, then worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling shown as in-repo/total, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record, plus the diagnoses and a `Meta` block (tool/schema version, mode, file counts, gate breaches) for piping into a dashboard or a CI gate.
 
 Diagnoses are the tool's interpreted conclusions: rather than only ranking raw numbers, it combines metrics into named findings — *god class* (high in-repo coupling and low cohesion), *fragile base class* (complex and widely inherited), *unmaintainable hotspot*, *deeply nested method*, *low cohesion*, and *architectural rigidity* (a concrete, heavily depended-on namespace far from the main sequence). Each finding carries a severity (low, medium, high, critical). Test code is detected and excluded from diagnoses so its naturally high LCOM4 and broad coupling do not drown out production findings; its raw metrics still appear in the tables.
+
+## Configuration (`.dependably-check`)
+
+codemetrics reads project-level defaults from a repo-root `.dependably-check` JSON file (shared
+across the Dependably suite), discovered by walking up from the analysis target to the repo
+boundary, or passed explicitly with `--config <file>`. CLI options merge over the file:
+`--fail-on` overrides a config threshold for the same metric, and `--exclude` adds to the
+config's globs.
+
+```json
+{
+  "codemetrics": {
+    "failOn":  { "cyclomatic": 25, "cognitive": 30, "nesting": 5, "lcom4": 4, "coupling": 20, "mi": 20 },
+    "exclude": ["**/Generated/**", "Migrations"]
+  }
+}
+```
+
+This lets a repo commit its CI gate thresholds instead of repeating `--fail-on` flags. See
+`SUITE.md` for the full suite-wide schema.
 
 ## What each metric means
 

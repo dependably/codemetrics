@@ -1,4 +1,8 @@
 bin/
 obj/
+artifacts/
+.nuget/
+sbom.json
 *.user
+*.DS_Store
 metrics.json

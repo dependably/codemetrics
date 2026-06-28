@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`codemetrics` is a .NET 8 global tool that points at a C# repository and computes quantitative code-quality metrics (cyclomatic/cognitive complexity, Halstead volume, maintainability index, depth of inheritance, class coupling, LCOM4, and the Robert Martin namespace metrics). It is a single-project console app built on Roslyn (`Microsoft.CodeAnalysis.CSharp`). Package id `MoonLitLabs.CodeMetrics`, command name `codemetrics`.
+`codemetrics` is a .NET 10 global tool that points at a C# repository and computes quantitative code-quality metrics (cyclomatic/cognitive complexity, Halstead volume, maintainability index, depth of inheritance, class coupling, LCOM4, and the Robert Martin namespace metrics). It is a single-project console app built on Roslyn (`Microsoft.CodeAnalysis.CSharp`). Package id `Dependably.CodeMetrics`, command name `codemetrics`. Part of the Dependably suite (see SUITE.md).
 
 ## Commands
 
@@ -13,13 +13,20 @@ dotnet build                          # build
 dotnet run -- /path/to/repo           # run without installing (note the -- before args)
 dotnet run -- ./src --top 20 --format json
 
+dotnet test CodeMetrics.slnx          # run the xunit suite (tests/CodeMetrics.Tests)
+dotnet test --filter ComplexityTests  # run a single test class
+
 dotnet pack -c Release                # produce the nupkg under bin/Release
-dotnet tool install --global --add-source ./bin/Release MoonLitLabs.CodeMetrics
+dotnet tool install --global --add-source ./bin/Release Dependably.CodeMetrics
 ```
 
-There is **no test project** and no lint config — the tool is validated by running it against a known file and comparing against SonarQube (cognitive complexity) and Visual Studio Code Metrics (DIT, class coupling). When changing a metric walker, re-run the tool on a small representative `.cs` file and check the number against those references before assuming it is correct.
+**Restore note:** packages come from the private `dependably` NuGet feed. Fresh shells use the credential stored in the global NuGet config; CI must set `NuGetPackageSourceCredentials_dependably="Username=token;Password=<token>"`. Both projects target **net10.0**.
 
-CLI surface: `codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]`. Arg parsing is hand-rolled in `Cli.cs` (no library); the first non-flag token is the path. `--no-semantic` skips the compilation (syntactic only, constant memory); `--max-degree` caps parallelism; `--no-dedup` disables byte-identical-file collapsing (on by default); `--exclude` adds skip globs; `--fail-on` makes the process exit non-zero (code 2) when a finding breaches a threshold (CI gate).
+**Tests** live in `tests/CodeMetrics.Tests` (xunit). They lock metric definitions with hand-computed golden values (`ComplexityTests`, `MetricsTests`), the diagnoses/severity rules (`DiagnosticsTests`), CLI parsing (`CliArgsTests`), config loading (`CodeMetricsConfigTests`), and end-to-end analyzer behavior incl. LCOM4 / coupling / dedup / gate (`AnalyzerTests`). `TestSupport` parses snippets (`Compute`) and runs the analyzer over throwaway temp dirs (`Analyze`). When changing a metric, update the golden value in the matching test and say why. The main project globs `**/*.cs` from the repo root, so `tests/` is excluded via `<Compile Remove="tests/**/*.cs" />` in `CodeMetrics.csproj`. Still worth cross-checking cognitive complexity against SonarQube and DIT/coupling against Visual Studio on a known file.
+
+CLI surface: `codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>] [--config <file>]`. Arg parsing is hand-rolled in `Cli.cs` (no library); the first non-flag token is the path. `--no-semantic` skips the compilation (syntactic only, constant memory); `--max-degree` caps parallelism; `--no-dedup` disables byte-identical-file collapsing (on by default); `--exclude` adds skip globs; `--fail-on` makes the process exit non-zero (code 2) when a finding breaches a threshold (CI gate); `--config` points at a `.dependably-check` file (else it is auto-discovered up to the repo root).
+
+**Config (`CodeMetricsConfig`)**: the suite-wide `.dependably-check` JSON is loaded in `Program.cs` *before* analysis. codemetrics reads the `common` then `codemetrics` sections for `failOn` (metric→threshold) and `exclude` (globs). **CLI wins**: `--fail-on` overrides a config threshold for the same metric; `--exclude` is additive. Load failures (missing explicit file, malformed JSON) print `config error:` and exit 1. Keep `CodeMetricsConfig.FailOnMetrics` in sync with `CliArgs.FailOnMetrics` and the gate metrics in `RepositoryAnalyzer`/`Diagnostics`.
 
 ## Architecture
 

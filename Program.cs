@@ -14,6 +14,28 @@ if (!Directory.Exists(options.Path) && !File.Exists(options.Path))
     return 1;
 }
 
+// Shared .dependably-check config, discovered from the analysis target up to the repo root.
+// CLI options win: --fail-on overrides a config threshold for the same metric; --exclude adds
+// to the config's globs.
+try
+{
+    var startDir = Directory.Exists(options.Path)
+        ? options.Path
+        : Path.GetDirectoryName(Path.GetFullPath(options.Path)) ?? Directory.GetCurrentDirectory();
+    var config = CodeMetricsConfig.Load(options.ConfigPath, startDir);
+
+    var failOn = new Dictionary<string, double>(config.FailOn, StringComparer.OrdinalIgnoreCase);
+    foreach (var kv in options.FailOn) failOn[kv.Key] = kv.Value; // CLI overrides per metric
+    var exclude = config.Exclude.Concat(options.Exclude).Distinct(StringComparer.Ordinal).ToList();
+
+    options = options with { FailOn = failOn, Exclude = exclude };
+}
+catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
+{
+    Console.Error.WriteLine($"config error: {ex.Message}");
+    return 1;
+}
+
 // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
 // method list is never held in memory (critical for very large repositories and for --no-semantic).
 var sinks = new List<JsonResultStream>();

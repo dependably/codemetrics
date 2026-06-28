@@ -1,0 +1,243 @@
+# CI/CD pipeline for codemetrics (.NET global tool) — part of the Dependably suite.
+# Adapted from the nuget-check pipeline; keep the suite pipelines in sync.
+#
+# NOTE: this repo currently has NO git remote. Before this pipeline runs you must:
+#   1. create the GitLab project and `git remote add origin <url>`
+#   2. create github.com/dependably/codemetrics for the mirror-to-github job
+#   3. set the CI/CD variables listed below
+#
+# Flow:  test  →  pack  →  sbom  →  sbom-publish  →  publish (manual, default branch only)
+#                                                 ↘  mirror-to-github (manual, default branch only)
+#
+#   test            build + smoke run (analyze this repo's own source), format (advisory),
+#                   secret + SAST + Sonar scans
+#   pack            `dotnet pack` the .nupkg tool, kept as a job artifact
+#   sbom            CycloneDX SBOM (every pipeline), kept as an artifact
+#   sbom-publish    upload the SBOM to Dependency-Track (default branch, if configured)
+#   publish         manual gate → private NuGet feed
+#   mirror-to-github  manual gate → public GitHub mirror
+#
+# Required CI/CD variables ("Protected" + "Masked"):
+#   REGISTRY_URL, REGISTRY_KEY, dependencyTrack_url, dependencyTrack_token,
+#   SNYK_TOKEN, SONAR_HOST_URL, SONAR_TOKEN, GITHUB_TOKEN  (see nuget-check for details)
+#
+# TODO(suite): codemetrics has no test project and no packages.lock.json. The "test" job
+# smoke-runs the tool; add real tests + a committed lock file (and `--locked-mode`) to
+# reach the suite bar.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+  auto_cancel:
+    on_new_commit: interruptible
+
+default:
+  image: mcr.microsoft.com/dotnet/sdk:10.0
+  interruptible: true
+
+stages:
+  - test
+  - pack
+  - sbom
+  - sbom-publish
+  - publish
+  - mirror
+
+variables:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  NUGET_PACKAGES: "${CI_PROJECT_DIR}/.nuget/packages"
+
+.dotnet_cache: &dotnet_cache
+  cache:
+    key:
+      files:
+        - CodeMetrics.csproj
+    paths:
+      - .nuget/packages/
+
+build-test:
+  stage: test
+  <<: *dotnet_cache
+  script:
+    - dotnet restore CodeMetrics.csproj
+    - dotnet build CodeMetrics.csproj -c Release --no-restore
+    # No unit-test project yet — smoke-test the tool by analyzing this repo's own source.
+    # No --fail-on, so a clean exit means the analyzer ran end to end.
+    - dotnet run --project CodeMetrics.csproj -c Release --no-build -- . --no-semantic
+
+# Advisory: codemetrics' own source has not been run through `dotnet format`.
+format:
+  stage: test
+  <<: *dotnet_cache
+  allow_failure: true
+  script:
+    - dotnet format CodeMetrics.csproj --verify-no-changes
+
+secret-scan:
+  stage: test
+  image:
+    name: trufflesecurity/trufflehog:3.95.3@sha256:9cc33bb080cac0efbbf228a17667172875b529eeeab01efcc4697adfb55f568a
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - |
+      BEFORE="${CI_COMMIT_BEFORE_SHA}"
+      if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+        echo "No usable base commit (first push / force-push) — scanning full history"
+        trufflehog git file://. --only-verified --fail
+      else
+        trufflehog git file://. --since-commit "$BEFORE" --only-verified --fail
+      fi
+
+snyk-code:
+  stage: test
+  image:
+    name: snyk/snyk:linux@sha256:aeb296d943659dccbc7464340bb8741f6e11999cd99644dc92e6d315d6eda3f4
+    entrypoint: [""]
+  allow_failure: true
+  rules:
+    - if: '$SNYK_TOKEN'
+  script:
+    - snyk code test --severity-threshold=high
+
+# TODO(suite): create the SonarQube project and replace the placeholder key.
+sonarqube-check:
+  stage: test
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+    GIT_DEPTH: "0"
+  cache:
+    key: "${CI_JOB_NAME}"
+    paths:
+      - .sonar/cache
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $SONAR_TOKEN'
+  before_script:
+    - apt-get update && apt-get install --yes --no-install-recommends openjdk-17-jre-headless
+    - dotnet tool install --global dotnet-sonarscanner
+    - export PATH="$PATH:$HOME/.dotnet/tools"
+  script:
+    - dotnet sonarscanner begin
+      /k:"REPLACE_WITH_SONAR_PROJECT_KEY"
+      /d:sonar.host.url="$SONAR_HOST_URL"
+      /d:sonar.login="$SONAR_TOKEN"
+    - dotnet build CodeMetrics.csproj -c Release
+    - dotnet sonarscanner end /d:sonar.login="$SONAR_TOKEN"
+  allow_failure: true
+
+pack:
+  stage: pack
+  <<: *dotnet_cache
+  script:
+    - dotnet pack CodeMetrics.csproj -c Release -o artifacts
+  artifacts:
+    paths:
+      - artifacts/*.nupkg
+    expire_in: 1 week
+
+sbom:
+  stage: sbom
+  <<: *dotnet_cache
+  script:
+    - dotnet restore CodeMetrics.csproj
+    - dotnet tool install --global CycloneDX
+    - export PATH="$PATH:$HOME/.dotnet/tools"
+    - dotnet CycloneDX CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6
+  artifacts:
+    paths:
+      - sbom.json
+    expire_in: 30 days
+
+# Skipped (not failed) when dependencyTrack_token is unset.
+sbom-publish:
+  stage: sbom-publish
+  image: alpine:3
+  interruptible: false
+  needs:
+    - job: sbom
+      artifacts: true
+  resource_group: sbom-publish
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $dependencyTrack_token'
+  script:
+    - apk add --no-cache curl
+    - |
+      set -eu
+      if [ ! -s sbom.json ]; then
+        echo "ERROR: sbom.json (from the sbom job artifact) is missing." >&2
+        ls -la >&2
+        exit 1
+      fi
+      BASE="${dependencyTrack_url%/}"
+      PROJECT="Dependably.CodeMetrics"
+      VERSION=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' CodeMetrics.csproj | head -n1)
+      [ -n "$VERSION" ] || VERSION=latest
+      echo "Publishing SBOM ($(wc -c < sbom.json) bytes) for $PROJECT@$VERSION to $BASE"
+      status=$(curl -sS -o /tmp/bom.out -w '%{http_code}' \
+        -X POST "$BASE/api/v1/bom" \
+        -H "X-Api-Key: $dependencyTrack_token" \
+        --form-string "autoCreate=true" \
+        --form-string "projectName=$PROJECT" \
+        --form-string "projectVersion=$VERSION" \
+        -F "bom=@sbom.json")
+      case "$status" in
+        200) echo "✓ SBOM uploaded";;
+        *) echo "SBOM upload failed (HTTP $status):" >&2; cat /tmp/bom.out >&2; exit 1;;
+      esac
+
+publish:
+  stage: publish
+  interruptible: false
+  dependencies:
+    - pack
+  resource_group: publish
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: false
+  script:
+    - |
+      if [ -z "$REGISTRY_URL" ] || [ -z "$REGISTRY_KEY" ]; then
+        echo "ERROR: REGISTRY_URL and REGISTRY_KEY must be set as CI/CD variables." >&2
+        exit 1
+      fi
+    - PKG=$(ls artifacts/*.nupkg)
+    - FEED="${REGISTRY_URL%/}/nuget/v3/index.json"
+    - echo "Publishing $PKG to $FEED"
+    - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_KEY" --skip-duplicate
+
+# TODO(suite): create github.com/dependably/codemetrics before first use.
+mirror-to-github:
+  stage: mirror
+  interruptible: false
+  resource_group: mirror-to-github
+  variables:
+    GIT_DEPTH: 0
+  needs:
+    - job: build-test
+    - job: pack
+    - job: sbom
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: false
+  script:
+    - |
+      if [ -z "$GITHUB_TOKEN" ]; then
+        echo "ERROR: GITHUB_TOKEN must be set (GitHub PAT with Contents:write on dependably/codemetrics)." >&2
+        exit 1
+      fi
+    - |
+      set -eu
+      git remote remove github 2>/dev/null || true
+      git remote add github "https://x-access-token:${GITHUB_TOKEN}@github.com/dependably/codemetrics.git"
+      echo "Mirroring ${CI_DEFAULT_BRANCH} + tags to github.com/dependably/codemetrics"
+      git push github "HEAD:refs/heads/${CI_DEFAULT_BRANCH}"
+      git push github --tags
+      git remote remove github
