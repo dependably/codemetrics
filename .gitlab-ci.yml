@@ -1,10 +1,9 @@
 # CI/CD pipeline for codemetrics (.NET global tool) — part of the Dependably suite.
 # Adapted from the nuget-check pipeline; keep the suite pipelines in sync.
 #
-# NOTE: this repo currently has NO git remote. Before this pipeline runs you must:
-#   1. create the GitLab project and `git remote add origin <url>`
-#   2. create github.com/dependably/codemetrics for the mirror-to-github job
-#   3. set the CI/CD variables listed below
+# NOTE: the GitLab project exists (origin = github.com/dependably/codemetrics).
+# Before the publish/mirror jobs run you still need to create github.com/dependably/codemetrics
+# (for mirror-to-github) and set the CI/CD variables listed below.
 #
 # Flow:  test  →  pack  →  sbom  →  sbom-publish  →  publish (manual, default branch only)
 #                                                 ↘  mirror-to-github (manual, default branch only)
