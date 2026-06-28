@@ -20,9 +20,6 @@
 # Required CI/CD variables ("Protected" + "Masked"):
 #   REGISTRY_URL, REGISTRY_KEY, dependencyTrack_url, dependencyTrack_token,
 #   SNYK_TOKEN, SONAR_HOST_URL, SONAR_TOKEN, GITHUB_TOKEN  (see nuget-check for details)
-#
-# TODO(suite): codemetrics has no committed packages.lock.json yet; add one (and
-# `--locked-mode`) to reach the suite supply-chain bar.
 
 workflow:
   rules:
@@ -65,7 +62,8 @@ build-test:
   <<: *dotnet_cache
   script:
     # Build + run the xUnit suite (main project + tests/CodeMetrics.Tests) via the solution.
-    - dotnet test CodeMetrics.slnx -c Release
+    - dotnet restore CodeMetrics.slnx --locked-mode
+    - dotnet test CodeMetrics.slnx -c Release --no-restore
 
 # Advisory: codemetrics' own source has not been run through `dotnet format`.
 format:
@@ -142,7 +140,7 @@ sbom:
   stage: sbom
   <<: *dotnet_cache
   script:
-    - dotnet restore CodeMetrics.csproj
+    - dotnet restore CodeMetrics.csproj --locked-mode
     - dotnet tool install --global CycloneDX
     - export PATH="$PATH:$HOME/.dotnet/tools"
     - dotnet CycloneDX CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6

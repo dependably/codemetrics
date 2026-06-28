@@ -7,6 +7,7 @@
     <IsPackable>false</IsPackable>
     <!-- Only the .NET 10 runtime is installed locally; let the test host roll forward. -->
     <RollForward>Major</RollForward>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <ItemGroup>

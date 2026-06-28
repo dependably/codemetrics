@@ -73,8 +73,9 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
+      - run: dotnet restore CodeMetrics.slnx --locked-mode
       # Build + run the xUnit suite (main project + tests/CodeMetrics.Tests) via the solution.
-      - run: dotnet test CodeMetrics.slnx -c Release
+      - run: dotnet test CodeMetrics.slnx -c Release --no-restore
 
   release:
     needs: [secret-scan, build-test]
@@ -89,7 +90,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet restore CodeMetrics.csproj
+      - run: dotnet restore CodeMetrics.csproj --locked-mode
       - run: dotnet pack CodeMetrics.csproj -c Release --no-restore -o artifacts
       - name: Attest build provenance
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
