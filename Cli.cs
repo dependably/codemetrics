@@ -1,6 +1,6 @@
 namespace CodeMetrics;
 
-public enum OutputFormat { Console, Json }
+public enum OutputFormat { Human, Json }
 
 /// <summary>
 /// Outcome of parsing the command line. <see cref="Ok"/> carries the parsed <see cref="CliParse.Options"/>;
@@ -102,7 +102,7 @@ public static class CliArgs
             case "--format":
                 b.Format = value.Equals("json", StringComparison.OrdinalIgnoreCase)
                     ? OutputFormat.Json
-                    : OutputFormat.Console;
+                    : OutputFormat.Human;
                 return true;
             case "--json":
                 b.JsonPath = value;
@@ -128,7 +128,7 @@ public static class CliArgs
     private sealed class Builder
     {
         public string? Path;
-        public OutputFormat Format = OutputFormat.Console;
+        public OutputFormat Format = OutputFormat.Human;
         public string? JsonPath;
         public int Top = DefaultTopRows;
         public bool NoSemantic;
@@ -164,12 +164,12 @@ public static class CliArgs
     public static void PrintUsage(TextWriter? writer = null)
     {
         var w = writer ?? Console.Out;
-        w.WriteLine("codemetrics <path> [--format console|json] [--json <file>] [--top N]");
+        w.WriteLine("codemetrics <path> [--format human|json] [--json <file>] [--top N]");
         w.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
         w.WriteLine("           [--fail-on <metric>=<value>] [--config <file>] [--help] [--version]");
         w.WriteLine();
         w.WriteLine("  <path>          directory or .cs file to analyze");
-        w.WriteLine("  --format        console (default) or json to stdout");
+        w.WriteLine("  --format        human (default) or json to stdout (shared finding schema v1)");
         w.WriteLine("  --json <file>   also write full results as json to <file>");
         w.WriteLine("  --top N         rows per console table (default 10)");
         w.WriteLine("  --no-semantic   skip type/namespace metrics; syntactic only, constant memory,");

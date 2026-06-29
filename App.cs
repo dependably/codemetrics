@@ -75,19 +75,29 @@ public static class App
             return OperationalErrorExitCode; // bad/missing config is an operational error
         }
 
-        var report = RunAnalysis(options);
+        // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
+        // method list is never held in memory (critical for very large repositories and --no-semantic).
+        var sinks = new List<JsonResultStream>();
+        if (options.JsonPath is not null) sinks.Add(JsonResultStream.ToFile(options.JsonPath));
+        if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
 
-        if (options.Format == OutputFormat.Console)
+        var report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks, options));
+
+        // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached. Resolve the exit
+        // code BEFORE finishing the JSON so the envelope's summary.exitCode is the real process code.
+        bool gated = options.FailOn.Count > 0 && report.Meta.GateBreaches > 0;
+        int exitCode = gated ? GateBreachExitCode : 0;
+
+        foreach (var s in sinks) s.Finish(report, exitCode);
+        if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
+
+        if (options.Format == OutputFormat.Human)
             ConsoleReporter.Write(report, options.Top);
 
-        // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached.
-        if (options.FailOn.Count > 0 && report.Meta.GateBreaches > 0)
-        {
+        if (gated)
             Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
-            return GateBreachExitCode;
-        }
 
-        return 0;
+        return exitCode;
     }
 
     /// <summary>
@@ -120,26 +130,11 @@ public static class App
         return options with { FailOn = failOn, Exclude = exclude };
     }
 
-    private static AnalysisReport RunAnalysis(CliOptions options)
-    {
-        // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
-        // method list is never held in memory (critical for very large repositories and --no-semantic).
-        var sinks = new List<JsonResultStream>();
-        if (options.JsonPath is not null) sinks.Add(JsonResultStream.ToFile(options.JsonPath));
-        if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
-
-        var report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks));
-
-        foreach (var s in sinks) s.Finish(report);
-        if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
-        return report;
-    }
-
-    private static Action<MethodMetric>? BuildSink(List<JsonResultStream> sinks)
+    private static Action<MethodMetric>? BuildSink(List<JsonResultStream> sinks, CliOptions options)
     {
         if (sinks.Count == 0) return null;
         var gate = new object();
-        foreach (var s in sinks) s.Begin();
+        foreach (var s in sinks) s.Begin(ToolVersion(), options.Path);
         return m =>
         {
             lock (gate)

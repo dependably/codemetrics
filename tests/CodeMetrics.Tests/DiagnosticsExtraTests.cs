@@ -46,13 +46,33 @@ public class DiagnosticsExtraTests
     [InlineData(40, Severity.High)]
     public void InRepoCouplingBands(int v, Severity expected) => Assert.Equal(expected, Diagnostics.InRepoCoupling(v));
 
+    // Human banner uses the shared ladder vocabulary, padded to a fixed width for column alignment.
     [Theory]
-    [InlineData(Severity.Critical, "CRIT")]
-    [InlineData(Severity.High, "HIGH")]
-    [InlineData(Severity.Medium, "MED ")]
-    [InlineData(Severity.Low, "low ")]
-    [InlineData(Severity.None, "    ")]
+    [InlineData(Severity.Critical, "critical")]
+    [InlineData(Severity.High, "high    ")]
+    [InlineData(Severity.Medium, "moderate")]
+    [InlineData(Severity.Low, "low     ")]
+    [InlineData(Severity.None, "        ")]
     public void MarkRendersEachBand(Severity s, string expected) => Assert.Equal(expected, Diagnostics.Mark(s));
+
+    // The shared-schema severity ladder (None never emitted as a finding -> collapses to the floor).
+    [Theory]
+    [InlineData(Severity.Critical, "critical")]
+    [InlineData(Severity.High, "high")]
+    [InlineData(Severity.Medium, "moderate")]
+    [InlineData(Severity.Low, "low")]
+    [InlineData(Severity.None, "info")]
+    public void SeverityLadderMapsBands(Severity s, string expected) => Assert.Equal(expected, Diagnostics.SeverityLadder(s));
+
+    [Theory]
+    [InlineData("complex-method", "complexity")]
+    [InlineData("deep-nesting", "complexity")]
+    [InlineData("dispatch-table", "complexity")]
+    [InlineData("god-class", "cohesion")]
+    [InlineData("low-cohesion", "cohesion")]
+    [InlineData("fragile-base", "architecture")]
+    [InlineData("architectural-rigidity", "architecture")]
+    public void CategoryGroupsKinds(string kind, string expected) => Assert.Equal(expected, Diagnostics.Category(kind));
 
     [Fact]
     public void LongParameterListIsFlagged()

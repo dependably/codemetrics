@@ -187,12 +187,54 @@ public static class Diagnostics
         return null;
     }
 
-    public static string Mark(Severity s) => s switch
+    // ---- Shared-schema mapping: the suite-wide severity ladder + finding taxonomy. ----
+
+    /// <summary>
+    /// Maps a codemetrics band to the canonical Dependably severity-ladder string
+    /// (Low→low, Medium→moderate, High→high, Critical→critical). None collapses to the ladder floor
+    /// (<c>info</c>) but is never emitted — diagnoses always carry at least Low.
+    /// </summary>
+    public static string SeverityLadder(Severity s) => s switch
     {
-        Severity.Critical => "CRIT",
-        Severity.High => "HIGH",
-        Severity.Medium => "MED ",
-        Severity.Low => "low ",
-        _ => "    ",
+        Severity.Critical => "critical",
+        Severity.High => "high",
+        Severity.Medium => "moderate",
+        Severity.Low => "low",
+        _ => "info",
     };
+
+    /// <summary>Groups a diagnosis Kind into a shared-schema finding category.</summary>
+    public static string Category(string kind) => kind switch
+    {
+        "god-class" or "low-cohesion" => "cohesion",
+        "fragile-base" or "architectural-rigidity" => "architecture",
+        _ => "complexity",
+    };
+
+    /// <summary>A short remediation hint for a diagnosis Kind, or null when none is warranted.</summary>
+    public static string? Remediation(string kind) => kind switch
+    {
+        "god-class" => "Split responsibilities into smaller, focused types.",
+        "fragile-base" => "Prefer composition; stabilize or narrow the base class API.",
+        "low-cohesion" => "Split the type along its unrelated method clusters.",
+        "complex-hotspot" => "Extract methods and reduce branching to lower complexity.",
+        "complex-method" => "Extract helper methods to reduce cyclomatic/cognitive load.",
+        "deep-nesting" => "Flatten with guard clauses or early returns.",
+        "long-parameter-list" => "Introduce a parameter object.",
+        "architectural-rigidity" => "Introduce abstractions to invert dependencies on this namespace.",
+        _ => null, // dispatch-table reads as a flat lookup; usually benign
+    };
+
+    /// <summary>
+    /// The per-finding severity banner for the human report, using the shared ladder vocabulary
+    /// (critical/high/moderate/low) padded to a fixed width for column alignment. None renders blank.
+    /// </summary>
+    public static string Mark(Severity s) => (s switch
+    {
+        Severity.Critical => "critical",
+        Severity.High => "high",
+        Severity.Medium => "moderate",
+        Severity.Low => "low",
+        _ => "",
+    }).PadRight(8);
 }

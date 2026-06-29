@@ -45,7 +45,7 @@ dotnet tool uninstall --global Dependably.CodeMetrics
 ## Usage
 
 ```
-codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic]
+codemetrics <path> [--format human|json] [--json <file>] [--top N] [--no-semantic]
             [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]
             [--config <file>] [--help] [--version]
 ```
@@ -92,9 +92,33 @@ codemetrics ./huge-monorepo --no-semantic --json metrics.json
 codemetrics ./src --fail-on cyclomatic=25 --fail-on mi=20
 ```
 
-The console view prints a repository summary, a severity-ranked **diagnoses** section, then worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling shown as in-repo/total, types by LCOM4, types by depth of inheritance) and a namespace table. The JSON view contains every per method, per type, and per namespace record, plus the diagnoses and a `Meta` block (tool/schema version, mode, file counts, gate breaches) for piping into a dashboard or a CI gate.
+The human view (`--format human`, the default) prints a repository summary, a severity-ranked **diagnoses** section, then worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling shown as in-repo/total, types by LCOM4, types by depth of inheritance) and a namespace table. Per-finding severity is rendered with the shared ladder vocabulary (`critical` / `high` / `moderate` / `low`).
 
-Diagnoses are the tool's interpreted conclusions: rather than only ranking raw numbers, it combines metrics into named findings — *god class* (high in-repo coupling and low cohesion), *fragile base class* (complex and widely inherited), *unmaintainable hotspot*, *deeply nested method*, *low cohesion*, and *architectural rigidity* (a concrete, heavily depended-on namespace far from the main sequence). Each finding carries a severity (low, medium, high, critical). Test code is detected and excluded from diagnoses so its naturally high LCOM4 and broad coupling do not drown out production findings; its raw metrics still appear in the tables.
+`--format json` emits the **shared Dependably finding schema v1** envelope on stdout (one JSON object; status lines go to stderr) so any of the suite's tools can be parsed the same way:
+
+```json
+{
+  "tool": "codemetrics",
+  "toolVersion": "0.1.0",
+  "schemaVersion": "1.0",
+  "target": "./src",
+  "extra": { "metrics": { "Methods": [ ... ], "Types": [ ... ], "Namespaces": [ ... ], "Summary": { ... } },
+             "Meta": { "SemanticEnabled": true, "FilesAnalyzed": 42, "GateBreaches": 0, ... } },
+  "summary": { "scanned": 42, "findings": 3,
+               "bySeverity": { "critical": 0, "high": 1, "moderate": 2, "low": 0, "info": 0 },
+               "exitCode": 0 },
+  "findings": [
+    { "severity": "high", "ruleId": "god-class", "category": "cohesion",
+      "message": "God class: in-repo coupling 31, LCOM4 6, 14 methods, WMC 88",
+      "location": { "file": "OrderService.cs", "line": null, "column": null },
+      "remediation": "Split responsibilities into smaller, focused types." }
+  ]
+}
+```
+
+`findings[]` is the interpreted **diagnoses** mapped to the shared Finding shape, and is always **complete** (never truncated like the human offender tables). `summary.findings == findings.length` and `summary.exitCode` is the real process exit code. The full per-method / per-type / per-namespace metric tables and the run `Meta` block are preserved verbatim under `extra` — the raw numbers a metrics tool exists to produce, for piping into a dashboard.
+
+Diagnoses are the tool's interpreted conclusions: rather than only ranking raw numbers, it combines metrics into named findings — *god class* (high in-repo coupling and low cohesion), *fragile base class* (complex and widely inherited), *unmaintainable hotspot*, *deeply nested method*, *low cohesion*, and *architectural rigidity* (a concrete, heavily depended-on namespace far from the main sequence). Each finding carries a severity on the shared ladder (`low` / `moderate` / `high` / `critical`). Test code is detected and excluded from diagnoses so its naturally high LCOM4 and broad coupling do not drown out production findings; its raw metrics still appear in the tables.
 
 ## Configuration (`.dependably-check`)
 

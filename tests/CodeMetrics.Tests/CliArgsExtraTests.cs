@@ -14,11 +14,13 @@ public class CliArgsExtraTests
         Assert.Equal("p", o.Path);
     }
 
-    [Fact]
-    public void FormatConsoleIsDefaultForUnknownValue()
+    [Theory]
+    [InlineData("human")]   // the standard human token
+    [InlineData("xml")]     // any unknown value falls back to the human default
+    public void FormatHumanIsDefault(string value)
     {
-        var o = CliArgs.Parse(new[] { "--format", "xml", "p" }).Options!;
-        Assert.Equal(OutputFormat.Console, o.Format);
+        var o = CliArgs.Parse(new[] { "--format", value, "p" }).Options!;
+        Assert.Equal(OutputFormat.Human, o.Format);
     }
 
     // An unrecognized flag-looking token is rejected as a usage error (-> exit 2) instead of being

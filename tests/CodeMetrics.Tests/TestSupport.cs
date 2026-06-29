@@ -44,7 +44,7 @@ internal static class TestSupport
     }
 
     public static CliOptions DefaultOptions(string path) => new(
-        path, OutputFormat.Console, JsonPath: null, Top: 50,
+        path, OutputFormat.Human, JsonPath: null, Top: 50,
         NoSemantic: false, MaxDegree: 4, NoDedup: false,
         Exclude: Array.Empty<string>(), FailOn: new Dictionary<string, double>(),
         ConfigPath: null);
