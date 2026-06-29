@@ -53,6 +53,12 @@ public class CliArgsTests
     public void FailOnRejectsBadSpecs(string spec)
         => Assert.Null(CliArgs.Parse(new[] { "--fail-on", spec, "p" }));
 
+    // P0: a bogus flag must signal a usage error (null -> non-zero exit), not be ignored. Previously an
+    // unrecognized flag was swallowed as the path, which silently disabled a typo'd --fail-on gate.
+    [Fact]
+    public void BogusFlagSignalsUsageError()
+        => Assert.Null(CliArgs.Parse(new[] { "p", "--bogus" }));
+
     [Theory]
     [InlineData("--max-degree", "0")]
     [InlineData("--max-degree", "x")]

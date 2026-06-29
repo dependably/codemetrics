@@ -104,6 +104,42 @@ public class AppTests : IDisposable
     }
 
     [Fact]
+    public void TruncatedTableShowsFooterWithTotal()
+    {
+        // RichSource has several methods; capping the table at 1 must surface the hidden remainder
+        // rather than silently dropping rows (the SUMMARY still reports the full method count).
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir, "--top", "1");
+
+        Assert.Equal(0, code);
+        Assert.Contains("showing top 1 of", outp);
+        Assert.Contains("(use --top N)", outp);
+    }
+
+    [Fact]
+    public void DiagnosesIncludeLocation()
+    {
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        // The deep-nesting diagnosis row must carry its file:line locus (the JSON has always had it).
+        var diag = Section(outp, "DIAGNOSES", "METHODS BY CYCLOMATIC COMPLEXITY");
+        Assert.Contains("Deeply nested method", diag);
+        Assert.Contains("src.cs:", diag);
+    }
+
+    // Returns the console text between the `start` header and the `end` header (exclusive of end).
+    private static string Section(string output, string start, string end)
+    {
+        var from = output.IndexOf(start, StringComparison.Ordinal);
+        var to = output.IndexOf(end, StringComparison.Ordinal);
+        Assert.InRange(from, 0, output.Length);
+        Assert.InRange(to, from, output.Length);
+        return output[from..to];
+    }
+
+    [Fact]
     public void NoSemanticPrintsNoneForTypeAndNamespaceTables()
     {
         WriteSrc("empty.cs", "class Empty { }"); // no methods -> method tables also say "none"

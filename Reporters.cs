@@ -33,37 +33,39 @@ public static class ConsoleReporter
 
         DiagnosesSection(result.Diagnoses);
 
+        // Offender method tables are bounded to top-N upstream (in OffenderTables); the category total
+        // is every method in the repo (s.Methods). Pass both so the table can flag hidden truncation.
         MethodTable(
             "METHODS BY CYCLOMATIC COMPLEXITY",
-            result.Offenders.ByCyclomatic,
+            result.Offenders.ByCyclomatic, s.Methods, top,
             m => m.Cyclomatic.ToString(),
             m => Diagnostics.Cyclomatic(m.Cyclomatic));
 
         MethodTable(
             "METHODS BY COGNITIVE COMPLEXITY",
-            result.Offenders.ByCognitive,
+            result.Offenders.ByCognitive, s.Methods, top,
             m => m.Cognitive.ToString(),
             m => Diagnostics.Cognitive(m.Cognitive));
 
         MethodTable(
             "METHODS BY LOWEST MAINTAINABILITY INDEX",
-            result.Offenders.ByLowestMaintainability,
+            result.Offenders.ByLowestMaintainability, s.Methods, top,
             m => m.MaintainabilityIndex.ToString("0.0"),
             m => Diagnostics.Maintainability(m.MaintainabilityIndex));
 
         Table(
             "TYPES BY CLASS COUPLING  (in-repo / total)",
-            result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling).Take(top),
+            result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling), top,
             t => ($"{t.InRepoCoupling}/{t.ClassCoupling}", t.Name, t.Namespace));
 
         Table(
             "TYPES BY LACK OF COHESION (LCOM4)",
-            result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4).Take(top),
+            result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4), top,
             t => (t.Lcom4.ToString(), t.Name, t.Namespace));
 
         Table(
             "TYPES BY DEPTH OF INHERITANCE",
-            result.Types.OrderByDescending(t => t.DepthOfInheritance).Take(top),
+            result.Types.OrderByDescending(t => t.DepthOfInheritance), top,
             t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace));
 
         NamespaceTable(result.Namespaces);
@@ -83,15 +85,17 @@ public static class ConsoleReporter
 
         int subjW = Math.Min(40, diagnoses.Max(d => d.Subject.Length));
         int titleW = diagnoses.Max(d => d.Title.Length);
+        int locW = Math.Min(30, diagnoses.Max(d => d.Location.Length));
         foreach (var d in diagnoses)
             Console.WriteLine(
                 $"  {Diagnostics.Mark(d.Severity)}  {Clip(d.Title, titleW).PadRight(titleW)}  " +
-                $"{Clip(d.Subject, subjW).PadRight(subjW)}  {d.Detail}");
+                $"{Clip(d.Subject, subjW).PadRight(subjW)}  {Clip(d.Location, locW).PadRight(locW)}  {d.Detail}");
         Console.WriteLine();
     }
 
     private static void MethodTable(
-        string title, IReadOnlyList<MethodMetric> rows, Func<MethodMetric, string> value, Func<MethodMetric, Severity> severity)
+        string title, IReadOnlyList<MethodMetric> rows, int total, int top,
+        Func<MethodMetric, string> value, Func<MethodMetric, Severity> severity)
     {
         Line('=');
         Console.WriteLine(title);
@@ -109,12 +113,15 @@ public static class ConsoleReporter
             Console.WriteLine(
                 $"  {Diagnostics.Mark(severity(m))} {value(m).PadLeft(w)}  " +
                 $"{Clip($"{m.Type}.{m.Name}", nameW).PadRight(nameW)}  {Where(m.File, m.StartLine)}");
+        TruncationFooter(rows.Count, total, top);
         Console.WriteLine();
     }
 
-    private static void Table<T>(string title, IEnumerable<T> rows, Func<T, (string, string, string)> select)
+    private static void Table<T>(string title, IEnumerable<T> rows, int top, Func<T, (string, string, string)> select)
     {
-        var data = rows.Select(select).ToList();
+        // Materialize the full (untruncated) sequence so we can both cap it and report what was hidden.
+        var all = rows.Select(select).ToList();
+        var data = all.Take(top).ToList();
         Line('=');
         Console.WriteLine(title);
         Line('=');
@@ -129,7 +136,18 @@ public static class ConsoleReporter
         int nameW = Math.Min(48, data.Max(r => r.Item2.Length));
         foreach (var (value, name, where) in data)
             Console.WriteLine($"  {value.PadLeft(w)}  {Clip(name, nameW).PadRight(nameW)}  {where}");
+        TruncationFooter(data.Count, all.Count, top);
         Console.WriteLine();
+    }
+
+    /// <summary>
+    /// Emits a visible "… showing top N of M (use --top N)" line whenever a table displays fewer rows
+    /// than its category total — so truncation is never silent (the SUMMARY counts the full population).
+    /// </summary>
+    private static void TruncationFooter(int shown, int total, int top)
+    {
+        if (shown < total)
+            Console.WriteLine($"  … showing top {top} of {total} (use --top N)");
     }
 
     private static void NamespaceTable(IReadOnlyList<NamespaceMetric> namespaces)
