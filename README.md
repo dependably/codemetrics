@@ -16,7 +16,13 @@ Metrics that need type resolution are exact for relationships between types that
 
 ## Build and install
 
-From the project folder:
+Once published to nuget.org, install it as a global tool:
+
+```
+dotnet tool install --global Dependably.CodeMetrics
+```
+
+The package is not yet on nuget.org. Until then, build and install it from source. From the project folder:
 
 ```
 dotnet pack -c Release
