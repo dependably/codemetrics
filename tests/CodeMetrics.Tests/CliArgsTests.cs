@@ -28,7 +28,7 @@ public class CliArgsTests
         Assert.Equal(CliStatus.Ok, p.Status);
         var o = p.Options!;
         Assert.Equal("./src", o.Path);
-        Assert.Equal(OutputFormat.Console, o.Format);
+        Assert.Equal(OutputFormat.Human, o.Format);
         Assert.False(o.NoSemantic);
         Assert.False(o.NoDedup);
         Assert.Empty(o.Exclude);

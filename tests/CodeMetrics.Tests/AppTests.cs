@@ -185,7 +185,7 @@ public class AppTests : IDisposable
     }
 
     [Fact]
-    public void JsonFileIsWrittenWithEverySection()
+    public void JsonFileIsWrittenAsSharedEnvelope()
     {
         WriteSrc("src.cs", RichSource);
         var jsonPath = Path.Combine(_dir, "out.json");
@@ -198,11 +198,54 @@ public class AppTests : IDisposable
 
         using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
         var root = doc.RootElement;
-        Assert.True(root.GetProperty("Methods").GetArrayLength() >= 4);
-        Assert.Equal(2, root.GetProperty("Types").GetArrayLength());
-        Assert.NotEqual(0, root.GetProperty("Namespaces").GetArrayLength());
-        Assert.Equal(1, root.GetProperty("Meta").GetProperty("SchemaVersion").GetInt32());
-        Assert.Equal("N", root.GetProperty("Namespaces")[0].GetProperty("Name").GetString());
+
+        // Shared envelope: the six uniform top-level keys.
+        Assert.Equal("codemetrics", root.GetProperty("tool").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("toolVersion").GetString()));
+        Assert.Equal("1.0", root.GetProperty("schemaVersion").GetString());
+        Assert.Equal(_dir, root.GetProperty("target").GetString());
+
+        // summary: scanned files, findings == findings.length, bySeverity ladder keys, real exit code.
+        var summary = root.GetProperty("summary");
+        Assert.True(summary.GetProperty("scanned").GetInt32() >= 1);
+        var findings = root.GetProperty("findings");
+        Assert.Equal(findings.GetArrayLength(), summary.GetProperty("findings").GetInt32());
+        Assert.Equal(0, summary.GetProperty("exitCode").GetInt32());
+        var bySev = summary.GetProperty("bySeverity");
+        foreach (var key in new[] { "critical", "high", "moderate", "low", "info" })
+            Assert.True(bySev.TryGetProperty(key, out _));
+
+        // findings: the interpreted diagnoses mapped to the Finding shape (deep-nesting is present here).
+        Assert.True(findings.GetArrayLength() >= 1);
+        var nesting = findings.EnumerateArray().Single(f => f.GetProperty("ruleId").GetString() == "deep-nesting");
+        Assert.Equal("moderate", nesting.GetProperty("severity").GetString()); // nesting depth 4 -> Medium -> moderate
+        Assert.Equal("complexity", nesting.GetProperty("category").GetString());
+        Assert.Contains("Deeply nested method", nesting.GetProperty("message").GetString());
+        Assert.Equal("src.cs", nesting.GetProperty("location").GetProperty("file").GetString());
+        Assert.True(nesting.GetProperty("location").GetProperty("line").GetInt32() > 0);
+
+        // Raw metric tables are preserved verbatim under extra.metrics.
+        var metrics = root.GetProperty("extra").GetProperty("metrics");
+        Assert.True(metrics.GetProperty("Methods").GetArrayLength() >= 4);
+        Assert.Equal(2, metrics.GetProperty("Types").GetArrayLength());
+        Assert.NotEqual(0, metrics.GetProperty("Namespaces").GetArrayLength());
+        Assert.Equal("N", metrics.GetProperty("Namespaces")[0].GetProperty("Name").GetString());
+        Assert.True(metrics.GetProperty("Summary").GetProperty("Methods").GetInt32() >= 4);
+        Assert.Equal(1, root.GetProperty("extra").GetProperty("Meta").GetProperty("SchemaVersion").GetInt32());
+    }
+
+    // The envelope's summary.exitCode must equal the real process exit code (1 when a gate is breached).
+    [Fact]
+    public void JsonSummaryExitCodeMatchesGateBreach()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        var jsonPath = Path.Combine(_dir, "out.json");
+
+        var (code, _, _) = Run(_dir, "--json", jsonPath, "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(1, code);
+        using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+        Assert.Equal(1, doc.RootElement.GetProperty("summary").GetProperty("exitCode").GetInt32());
     }
 
     [Fact]
