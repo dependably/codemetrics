@@ -21,6 +21,7 @@ public class AppTests : IDisposable
     {
         try { Directory.Delete(_dir, true); }
         catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {_dir}: {ex.Message}"); }
+        GC.SuppressFinalize(this);
     }
 
     // A nested method (triggers a deep-nesting diagnosis) plus two coupled types in a namespace

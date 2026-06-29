@@ -42,6 +42,11 @@ dotnet_diagnostic.OP004.severity = none
 # Test files legitimately use literal "golden" values (hand-computed expected
 # metrics) and [Theory] flag arguments; extracting these to constants would hide
 # the very values the tests pin down.
+#
+# CA1861 ("prefer static readonly fields over constant array arguments") fights the
+# same intent: the inline `new[] { "--top", "5", ... }` argument lists ARE the test
+# case, and hoisting each to a named field would scatter and obscure them. Off here.
 [tests/**/*.cs]
 dotnet_diagnostic.OP004.severity = none
 dotnet_diagnostic.OP005.severity = none
+dotnet_diagnostic.CA1861.severity = none

@@ -16,6 +16,7 @@ public class CodeMetricsConfigTests : IDisposable
     {
         try { Directory.Delete(_dir, true); }
         catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {_dir}: {ex.Message}"); }
+        GC.SuppressFinalize(this);
     }
 
     private string Write(string name, string content)
