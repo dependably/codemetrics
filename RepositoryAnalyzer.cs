@@ -94,7 +94,8 @@ public static class RepositoryAnalyzer
 
         var summary = global.BuildSummary(typeCount: 0);
         var diagnoses = BuildDiagnoses(global.Flagged(), Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>());
-        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches);
+        var severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
+        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + severityBreaches);
         return new AnalysisReport(meta, summary, global.Offenders(),
             Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>(), diagnoses);
     }
@@ -157,7 +158,9 @@ public static class RepositoryAnalyzer
         var summary = global.BuildSummary(typeMetrics.Count);
         int typeGateBreaches = CountTypeGateBreaches(typeMetrics, options.FailOn);
         var diagnoses = BuildDiagnoses(global.Flagged(), typeMetrics, namespaceMetrics);
-        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + typeGateBreaches);
+        int severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
+        var meta = BuildMeta(options, counters, global.FileCount,
+            global.GateBreaches + typeGateBreaches + severityBreaches);
         return new AnalysisReport(meta, summary, global.Offenders(), typeMetrics, namespaceMetrics, diagnoses);
     }
 
@@ -205,6 +208,20 @@ public static class RepositoryAnalyzer
             if (failOn.TryGetValue("lcom4", out var lc) && t.Lcom4 > lc) breaches++;
             if (failOn.TryGetValue("coupling", out var cp) && t.InRepoCoupling > cp) breaches++;
         }
+        return breaches;
+    }
+
+    /// <summary>
+    /// The unified-gate severity arm: counts interpreted diagnoses whose severity is at-or-above the
+    /// <c>--fail-on severity=&lt;level&gt;</c> threshold. Returns 0 when no severity gate is configured.
+    /// Diagnoses are already test-context-filtered (see <see cref="Diagnostics"/>), so test code never trips it.
+    /// </summary>
+    private static int CountSeverityGateBreaches(IReadOnlyList<Diagnosis> diagnoses, Severity? threshold)
+    {
+        if (threshold is not { } level) return 0;
+        int breaches = 0;
+        foreach (var d in diagnoses)
+            if (d.Severity >= level) breaches++;
         return breaches;
     }
 

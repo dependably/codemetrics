@@ -269,6 +269,72 @@ public class AppTests : IDisposable
         Assert.Contains("gate:", err);
     }
 
+    // A method nested six deep raises a HIGH-severity deep-nesting diagnosis (Nesting band >= 6 => high),
+    // unlike RichSource's four-deep method (moderate). Used to exercise the severity arm of the gate.
+    private const string HighSeveritySource = """
+        class Big
+        {
+            void M(int x)
+            {
+                if (x > 0) { if (x > 1) { if (x > 2) { if (x > 3) { if (x > 4) { if (x > 5) {
+                    System.Console.WriteLine(x); } } } } } }
+            }
+        }
+        """;
+
+    // Unified gate (P2b): --fail-on severity=<level> trips (exit 1) when a diagnosis at-or-above the
+    // level exists. HighSeveritySource raises a high-severity deep-nesting diagnosis.
+    [Fact]
+    public void FailOnSeverityHighTripsOnHighDiagnosis()
+    {
+        WriteSrc("a.cs", HighSeveritySource);
+        var (code, _, err) = Run(_dir, "--fail-on", "severity=high");
+
+        Assert.Equal(1, code);
+        Assert.Contains("gate:", err);
+    }
+
+    // The severity gate passes (exit 0) when no diagnosis reaches the level. RichSource's worst diagnosis
+    // is the moderate four-deep nesting, so severity=high stays clean.
+    [Fact]
+    public void FailOnSeverityHighPassesBelowThreshold()
+    {
+        WriteSrc("a.cs", RichSource);
+        var (code, _, _) = Run(_dir, "--fail-on", "severity=high");
+
+        Assert.Equal(0, code);
+    }
+
+    // A trivial class with no findings leaves even severity=info clean (nothing to trip on).
+    [Fact]
+    public void FailOnSeverityPassesWhenNoFindings()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, _) = Run(_dir, "--fail-on", "severity=info");
+
+        Assert.Equal(0, code);
+    }
+
+    // The severity arm composes with the metric arm: either tripping yields the BLOCK signal (exit 1).
+    [Fact]
+    public void FailOnSeverityComposesWithMetricGate()
+    {
+        WriteSrc("a.cs", HighSeveritySource);
+        var (code, _, _) = Run(_dir, "--fail-on", "cyclomatic=99", "--fail-on", "severity=high");
+
+        Assert.Equal(1, code); // cyclomatic gate clean, severity gate trips
+    }
+
+    // A bad severity level is a usage error -> exit 2 (the metric form already covers the rest).
+    [Fact]
+    public void FailOnSeverityBogusLevelReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, _) = Run(_dir, "--fail-on", "severity=bogus");
+
+        Assert.Equal(2, code);
+    }
+
     // Convention: a malformed config is an operational error -> exit 2.
     [Fact]
     public void MalformedConfigReturns2()
