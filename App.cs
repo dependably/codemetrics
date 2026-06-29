@@ -127,8 +127,9 @@ public static class App
         var failOn = new Dictionary<string, double>(config.FailOn, StringComparer.OrdinalIgnoreCase);
         foreach (var kv in options.FailOn) failOn[kv.Key] = kv.Value; // CLI overrides per metric
         var exclude = config.Exclude.Concat(options.Exclude).Distinct(StringComparer.Ordinal).ToList();
+        var failOnSeverity = options.FailOnSeverity ?? config.FailOnSeverity; // CLI severity wins over config
 
-        return options with { FailOn = failOn, Exclude = exclude };
+        return options with { FailOn = failOn, Exclude = exclude, FailOnSeverity = failOnSeverity };
     }
 
     private static Action<MethodMetric>? BuildSink(List<JsonResultStream> sinks, CliOptions options)
