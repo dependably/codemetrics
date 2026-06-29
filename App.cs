@@ -85,7 +85,8 @@ public static class App
 
         // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached. Resolve the exit
         // code BEFORE finishing the JSON so the envelope's summary.exitCode is the real process code.
-        bool gated = options.FailOn.Count > 0 && report.Meta.GateBreaches > 0;
+        bool gateConfigured = options.FailOn.Count > 0 || options.FailOnSeverity is not null;
+        bool gated = gateConfigured && report.Meta.GateBreaches > 0;
         int exitCode = gated ? GateBreachExitCode : 0;
 
         foreach (var s in sinks) s.Finish(report, exitCode);

@@ -22,7 +22,8 @@ public sealed record CliOptions(
     bool NoDedup,
     IReadOnlyList<string> Exclude,
     IReadOnlyDictionary<string, double> FailOn,
-    string? ConfigPath);
+    string? ConfigPath,
+    Severity? FailOnSeverity = null);
 
 public static class CliArgs
 {
@@ -115,7 +116,7 @@ public static class CliArgs
                 b.Exclude.Add(value);
                 return true;
             case "--fail-on":
-                return TryParseFailOn(value, b.FailOn);
+                return TryParseFailOn(value, b);
             case "--config":
                 b.ConfigPath = value;
                 return true;
@@ -137,23 +138,54 @@ public static class CliArgs
         public readonly List<string> Exclude = new();
         public readonly Dictionary<string, double> FailOn = new();
         public string? ConfigPath;
+        public Severity? FailOnSeverity;
 
         public CliOptions? Build() => Path is null
             ? null
-            : new CliOptions(Path, Format, JsonPath, Top, NoSemantic, MaxDegree, NoDedup, Exclude, FailOn, ConfigPath);
+            : new CliOptions(Path, Format, JsonPath, Top, NoSemantic, MaxDegree, NoDedup, Exclude, FailOn, ConfigPath, FailOnSeverity);
     }
 
     private static readonly HashSet<string> FailOnMetrics =
         new(StringComparer.OrdinalIgnoreCase) { "cyclomatic", "cognitive", "mi", "nesting", "lcom4", "coupling" };
 
-    private static bool TryParseFailOn(string spec, Dictionary<string, double> into)
+    /// <summary>
+    /// The canonical Dependably severity ladder (P2a) accepted by <c>--fail-on severity=&lt;level&gt;</c>,
+    /// mapped back to the internal <see cref="Severity"/> band. <c>info</c> is the floor (trips on any
+    /// diagnosis, since diagnoses always carry at least Low).
+    /// </summary>
+    private static readonly Dictionary<string, Severity> FailOnSeverityLevels =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["critical"] = Severity.Critical,
+            ["high"] = Severity.High,
+            ["moderate"] = Severity.Medium,
+            ["low"] = Severity.Low,
+            ["info"] = Severity.None,
+        };
+
+    /// <summary>
+    /// Parses one <c>--fail-on key=value</c> spec into the builder. Two forms share the parser:
+    /// <c>severity=&lt;critical|high|moderate|low|info&gt;</c> (the unified gate — trip on any diagnosis
+    /// at-or-above the level) and <c>&lt;metric&gt;=&lt;number&gt;</c> (the per-metric threshold gate).
+    /// Returns false (a usage error) for an unknown key, a bad severity level, or a non-numeric metric.
+    /// </summary>
+    private static bool TryParseFailOn(string spec, Builder b)
     {
         var eq = spec.IndexOf('=');
         if (eq <= 0) return false;
-        var metric = spec[..eq].Trim().ToLowerInvariant();
-        if (!FailOnMetrics.Contains(metric)) return false;
-        if (!double.TryParse(spec[(eq + 1)..], out var value)) return false;
-        into[metric] = value;
+        var key = spec[..eq].Trim().ToLowerInvariant();
+        var value = spec[(eq + 1)..].Trim();
+
+        if (key == "severity")
+        {
+            if (!FailOnSeverityLevels.TryGetValue(value, out var level)) return false;
+            b.FailOnSeverity = level;
+            return true;
+        }
+
+        if (!FailOnMetrics.Contains(key)) return false;
+        if (!double.TryParse(value, out var number)) return false;
+        b.FailOn[key] = number;
         return true;
     }
 
@@ -166,7 +198,7 @@ public static class CliArgs
         var w = writer ?? Console.Out;
         w.WriteLine("codemetrics <path> [--format human|json] [--json <file>] [--top N]");
         w.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
-        w.WriteLine("           [--fail-on <metric>=<value>] [--config <file>] [--help] [--version]");
+        w.WriteLine("           [--fail-on <key>=<value>] [--config <file>] [--help] [--version]");
         w.WriteLine();
         w.WriteLine("  <path>          directory or .cs file to analyze");
         w.WriteLine("  --format        human (default) or json to stdout (shared finding schema v1)");
@@ -177,8 +209,10 @@ public static class CliArgs
         w.WriteLine($"  --max-degree N  parallelism (default {Environment.ProcessorCount}, this machine)");
         w.WriteLine("  --no-dedup      do not collapse byte-identical files (dedup is on by default)");
         w.WriteLine("  --exclude <g>   skip paths matching glob (repeatable; substring if no wildcard)");
-        w.WriteLine("  --fail-on <m>=<v>  exit 1 if any finding breaches; repeatable.");
-        w.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
+        w.WriteLine("  --fail-on <k>=<v>  exit 1 if any finding breaches; repeatable. Two forms:");
+        w.WriteLine("                  severity=<critical|high|moderate|low|info> (any diagnosis at-or-");
+        w.WriteLine("                  above the level), or <metric>=<number> where metric is");
+        w.WriteLine("                  cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
         w.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
         w.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
         w.WriteLine("                  --fail-on/--exclude override/extend it.");

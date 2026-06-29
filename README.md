@@ -46,7 +46,7 @@ dotnet tool uninstall --global Dependably.CodeMetrics
 
 ```
 codemetrics <path> [--format human|json] [--json <file>] [--top N] [--no-semantic]
-            [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]
+            [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <key>=<value>]
             [--config <file>] [--help] [--version]
 ```
 
@@ -58,7 +58,10 @@ The semantic metrics need a single compilation over every file, so that pass kee
 
 Byte-identical files are collapsed by default so that vendored copies and git worktrees do not multiply every finding; pass `--no-dedup` to keep them. Build output, `.git`, `node_modules`, and nested checkouts under `.claude` are skipped automatically, and `--exclude <glob>` skips more (repeatable; a pattern with no wildcard matches as a substring, so `--exclude /test/` drops a whole tree).
 
-`--fail-on <metric>=<value>` turns the tool into a CI gate: the process exits 1 when any finding breaches the threshold. Repeatable. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
+`--fail-on <key>=<value>` turns the tool into a CI gate: the process exits 1 when any finding breaches the rule. Repeatable, and the two forms compose (give both and either tripping fails the run). By default — no `--fail-on` — codemetrics never gates.
+
+- **`--fail-on severity=<level>`** — the unified gate shared across the Dependably suite. Trips when any interpreted diagnosis has severity at or above `<level>`, one of `critical`, `high`, `moderate`, `low`, `info` (the canonical severity ladder; `info` trips on any diagnosis). Test code is excluded from diagnoses, so it never trips the gate.
+- **`--fail-on <metric>=<value>`** — the per-metric threshold gate. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
 
 ### Exit codes
 
@@ -90,6 +93,8 @@ codemetrics ./src --json metrics.json
 codemetrics ./src --format json > metrics.json
 codemetrics ./huge-monorepo --no-semantic --json metrics.json
 codemetrics ./src --fail-on cyclomatic=25 --fail-on mi=20
+codemetrics ./src --fail-on severity=high
+codemetrics ./src --fail-on severity=high --fail-on cyclomatic=15
 ```
 
 The human view (`--format human`, the default) prints a repository summary, a severity-ranked **diagnoses** section, then worst offender tables (methods by cyclomatic, methods by cognitive, methods by lowest maintainability index, types by class coupling shown as in-repo/total, types by LCOM4, types by depth of inheritance) and a namespace table. Per-finding severity is rendered with the shared ladder vocabulary (`critical` / `high` / `moderate` / `low`).

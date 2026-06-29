@@ -58,11 +58,40 @@ public class CliArgsTests
         Assert.Equal(15, o.FailOn["mi"]);
     }
 
+    // The unified gate: --fail-on severity=<level> sets the diagnosis-severity threshold, mapping the
+    // canonical ladder (P2a) back to the internal band. It composes with the metric form (same flag).
+    [Theory]
+    [InlineData("critical", Severity.Critical)]
+    [InlineData("high", Severity.High)]
+    [InlineData("moderate", Severity.Medium)]
+    [InlineData("low", Severity.Low)]
+    [InlineData("info", Severity.None)]
+    public void FailOnParsesSeverityLevels(string level, Severity expected)
+    {
+        var o = CliArgs.Parse(new[] { "--fail-on", $"severity={level}", "p" }).Options!;
+        Assert.Equal(expected, o.FailOnSeverity);
+    }
+
+    [Fact]
+    public void FailOnSeverityComposesWithMetric()
+    {
+        var o = CliArgs.Parse(new[] { "--fail-on", "cyclomatic=15", "--fail-on", "severity=high", "p" }).Options!;
+        Assert.Equal(15, o.FailOn["cyclomatic"]);
+        Assert.Equal(Severity.High, o.FailOnSeverity);
+    }
+
+    [Fact]
+    public void FailOnSeverityDefaultsToNull()
+        => Assert.Null(CliArgs.Parse(new[] { "p" }).Options!.FailOnSeverity);
+
     // A bad --fail-on spec is a usage error -> exit 2.
     [Theory]
     [InlineData("bogus=5")]   // unknown metric
     [InlineData("cyclomatic")] // no '='
     [InlineData("cyclomatic=abc")] // non-numeric
+    [InlineData("severity=bogus")] // unknown severity level
+    [InlineData("severity=")]      // empty level
+    [InlineData("severity=warning")] // not on the canonical ladder
     public void FailOnRejectsBadSpecs(string spec)
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "--fail-on", spec, "p" }).Status);
 
