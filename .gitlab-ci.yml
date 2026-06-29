@@ -123,11 +123,17 @@ sonarqube-check:
     - dotnet tool install --global dotnet-sonarscanner
     - export PATH="$PATH:$HOME/.dotnet/tools"
   script:
+    # Build the whole solution (the scanner auto-classifies CodeMetrics.Tests as test code) and run
+    # the suite with OpenCover coverage so Sonar reports real line/branch coverage, not 0%.
     - dotnet sonarscanner begin
       /k:"$SONAR_PROJECT_KEY"
       /d:sonar.token="$SONAR_TOKEN"
       /d:sonar.host.url="$SONAR_HOST_URL"
-    - dotnet build CodeMetrics.csproj -c Release
+      /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml"
+    - dotnet build CodeMetrics.slnx -c Release
+    - dotnet test CodeMetrics.slnx -c Release --no-build
+      --collect:"XPlat Code Coverage" --settings coverlet.runsettings
+      --results-directory ./coverage
     - dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
   allow_failure: true
 

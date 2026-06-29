@@ -151,7 +151,7 @@ public static class ConsoleReporter
     private static string Where(string file, int line) => $"{Path.GetFileName(file)}:{line}";
 
     private static string Clip(string value, int width)
-        => value.Length <= width ? value : value.Substring(0, width - 1) + "~";
+        => value.Length <= width ? value : string.Concat(value.AsSpan(0, width - 1), "~");
 
     private static void Line(char c) => Console.WriteLine(new string(c, 64));
 }

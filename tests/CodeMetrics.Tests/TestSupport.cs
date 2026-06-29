@@ -34,7 +34,7 @@ internal static class TestSupport
                 File.WriteAllText(full, content);
             }
             var options = (optionsFor ?? DefaultOptions)(dir);
-            return new RepositoryAnalyzer().Analyze(options, sink);
+            return RepositoryAnalyzer.Analyze(options, sink);
         }
         finally
         {

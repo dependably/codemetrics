@@ -9,23 +9,56 @@ public static class Diagnostics
 {
     // ---- Per-metric severity bands (one number -> a band). ----
 
-    public static Severity Cyclomatic(int v)
-        => v >= 50 ? Severity.Critical : v >= 21 ? Severity.High : v >= 11 ? Severity.Medium : v >= 6 ? Severity.Low : Severity.None;
+    public static Severity Cyclomatic(int v) => v switch
+    {
+        >= 50 => Severity.Critical,
+        >= 21 => Severity.High,
+        >= 11 => Severity.Medium,
+        >= 6 => Severity.Low,
+        _ => Severity.None,
+    };
 
-    public static Severity Cognitive(int v)
-        => v >= 40 ? Severity.Critical : v >= 25 ? Severity.High : v >= 15 ? Severity.Medium : v >= 8 ? Severity.Low : Severity.None;
+    public static Severity Cognitive(int v) => v switch
+    {
+        >= 40 => Severity.Critical,
+        >= 25 => Severity.High,
+        >= 15 => Severity.Medium,
+        >= 8 => Severity.Low,
+        _ => Severity.None,
+    };
 
-    public static Severity Maintainability(double v)
-        => v < 10 ? Severity.Critical : v < 20 ? Severity.High : v < 40 ? Severity.Medium : v < 60 ? Severity.Low : Severity.None;
+    public static Severity Maintainability(double v) => v switch
+    {
+        < 10 => Severity.Critical,
+        < 20 => Severity.High,
+        < 40 => Severity.Medium,
+        < 60 => Severity.Low,
+        _ => Severity.None,
+    };
 
-    public static Severity Nesting(int v)
-        => v >= 6 ? Severity.High : v >= 4 ? Severity.Medium : v >= 3 ? Severity.Low : Severity.None;
+    public static Severity Nesting(int v) => v switch
+    {
+        >= 6 => Severity.High,
+        >= 4 => Severity.Medium,
+        >= 3 => Severity.Low,
+        _ => Severity.None,
+    };
 
-    public static Severity Lcom4(int v)
-        => v >= 8 ? Severity.High : v >= 4 ? Severity.Medium : v >= 2 ? Severity.Low : Severity.None;
+    public static Severity Lcom4(int v) => v switch
+    {
+        >= 8 => Severity.High,
+        >= 4 => Severity.Medium,
+        >= 2 => Severity.Low,
+        _ => Severity.None,
+    };
 
-    public static Severity InRepoCoupling(int v)
-        => v >= 40 ? Severity.High : v >= 20 ? Severity.Medium : v >= 12 ? Severity.Low : Severity.None;
+    public static Severity InRepoCoupling(int v) => v switch
+    {
+        >= 40 => Severity.High,
+        >= 20 => Severity.Medium,
+        >= 12 => Severity.Low,
+        _ => Severity.None,
+    };
 
     /// <summary>The worst per-metric band for a method — drives method ranking and the flagged-method list.</summary>
     public static Severity MethodSeverity(MethodMetric m)

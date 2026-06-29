@@ -23,67 +23,84 @@ public static class CliArgs
     {
         if (args.Length == 0) return null;
 
-        string? path = null;
-        var format = OutputFormat.Console;
-        string? jsonPath = null;
-        int top = DefaultTopRows;
-        bool noSemantic = false;
-        int maxDegree = Environment.ProcessorCount;
-        bool noDedup = false;
-        var exclude = new List<string>();
-        var failOn = new Dictionary<string, double>();
-        string? configPath = null;
-
+        var b = new Builder();
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--format":
-                    if (++i >= args.Length) return null;
-                    format = args[i].Equals("json", StringComparison.OrdinalIgnoreCase)
-                        ? OutputFormat.Json
-                        : OutputFormat.Console;
-                    break;
-                case "--json":
-                    if (++i >= args.Length) return null;
-                    jsonPath = args[i];
-                    break;
-                case "--top":
-                    if (++i >= args.Length || !int.TryParse(args[i], out top)) return null;
-                    break;
                 case "--no-semantic":
-                    noSemantic = true;
-                    break;
-                case "--max-degree":
-                    if (++i >= args.Length || !int.TryParse(args[i], out maxDegree) || maxDegree < 1)
-                        return null;
+                    b.NoSemantic = true;
                     break;
                 case "--no-dedup":
-                    noDedup = true;
-                    break;
-                case "--exclude":
-                    if (++i >= args.Length) return null;
-                    exclude.Add(args[i]);
-                    break;
-                case "--fail-on":
-                    if (++i >= args.Length || !TryParseFailOn(args[i], failOn)) return null;
-                    break;
-                case "--config":
-                    if (++i >= args.Length) return null;
-                    configPath = args[i];
+                    b.NoDedup = true;
                     break;
                 case "-h":
                 case "--help":
                     return null;
                 default:
-                    path ??= args[i];
+                    // Flags that take a value consume the next token; everything else is the path.
+                    if (ValuedOptions.Contains(args[i]))
+                    {
+                        if (++i >= args.Length || !ApplyValued(b, args[i - 1], args[i])) return null;
+                    }
+                    else b.Path ??= args[i];
                     break;
             }
         }
 
-        return path is null
+        return b.Build();
+    }
+
+    /// <summary>Flags that consume the following token as their value.</summary>
+    private static readonly HashSet<string> ValuedOptions = new(StringComparer.Ordinal)
+        { "--format", "--json", "--top", "--max-degree", "--exclude", "--fail-on", "--config" };
+
+    private static bool ApplyValued(Builder b, string flag, string value)
+    {
+        switch (flag)
+        {
+            case "--format":
+                b.Format = value.Equals("json", StringComparison.OrdinalIgnoreCase)
+                    ? OutputFormat.Json
+                    : OutputFormat.Console;
+                return true;
+            case "--json":
+                b.JsonPath = value;
+                return true;
+            case "--top":
+                return int.TryParse(value, out b.Top);
+            case "--max-degree":
+                return int.TryParse(value, out b.MaxDegree) && b.MaxDegree >= 1;
+            case "--exclude":
+                b.Exclude.Add(value);
+                return true;
+            case "--fail-on":
+                return TryParseFailOn(value, b.FailOn);
+            case "--config":
+                b.ConfigPath = value;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Mutable accumulator for the parsed options, materialized by <see cref="Build"/>.</summary>
+    private sealed class Builder
+    {
+        public string? Path;
+        public OutputFormat Format = OutputFormat.Console;
+        public string? JsonPath;
+        public int Top = DefaultTopRows;
+        public bool NoSemantic;
+        public int MaxDegree = Environment.ProcessorCount;
+        public bool NoDedup;
+        public readonly List<string> Exclude = new();
+        public readonly Dictionary<string, double> FailOn = new();
+        public string? ConfigPath;
+
+        public CliOptions? Build() => Path is null
             ? null
-            : new CliOptions(path, format, jsonPath, top, noSemantic, maxDegree, noDedup, exclude, failOn, configPath);
+            : new CliOptions(Path, Format, JsonPath, Top, NoSemantic, MaxDegree, NoDedup, Exclude, FailOn, ConfigPath);
     }
 
     private static readonly HashSet<string> FailOnMetrics =

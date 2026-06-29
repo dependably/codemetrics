@@ -20,7 +20,7 @@ namespace CodeMetrics;
 /// <c>--no-semantic</c> skips the compilation entirely and runs only the syntactic tier — constant
 /// memory, no trees-resident ceiling — for repositories too large for the semantic pass.
 /// </summary>
-public sealed class RepositoryAnalyzer
+public static class RepositoryAnalyzer
 {
     /// <summary>
     /// Streams every <see cref="MethodMetric"/> as it is produced (used by the JSON writer). May be
@@ -28,7 +28,7 @@ public sealed class RepositoryAnalyzer
     /// </summary>
     private const int SchemaVersion = 1;
 
-    public AnalysisReport Analyze(CliOptions options, Action<MethodMetric>? methodSink = null)
+    public static AnalysisReport Analyze(CliOptions options, Action<MethodMetric>? methodSink = null)
     {
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxDegree) };
 
@@ -39,7 +39,7 @@ public sealed class RepositoryAnalyzer
 
     // ---- Syntactic-only tier: parse, measure, discard. Constant memory, no compilation. ----
 
-    private AnalysisReport AnalyzeSyntactic(
+    private static AnalysisReport AnalyzeSyntactic(
         CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
     {
         var global = new ThreadState(options.Top, options.FailOn);
@@ -81,7 +81,7 @@ public sealed class RepositoryAnalyzer
 
     // ---- Semantic tier: one compilation, models extracted-and-released, parallel over trees. ----
 
-    private AnalysisReport AnalyzeSemantic(
+    private static AnalysisReport AnalyzeSemantic(
         CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
     {
         var (trees, counters) = ParseTrees(options);
@@ -147,7 +147,7 @@ public sealed class RepositoryAnalyzer
             gateBreaches);
 
     /// <summary>Method diagnoses come from the flagged set; type/namespace from the full (O(types)) lists.</summary>
-    private static IReadOnlyList<Diagnosis> BuildDiagnoses(
+    private static List<Diagnosis> BuildDiagnoses(
         IReadOnlyList<MethodMetric> flagged,
         IReadOnlyList<TypeMetric> types,
         IReadOnlyList<NamespaceMetric> namespaces)
@@ -250,7 +250,7 @@ public sealed class RepositoryAnalyzer
         var key = Key(sym);
         if (!types.TryGetValue(key, out var data))
         {
-            data = new TypeData { Key = key };
+            data = new TypeData { TypeKey = key };
             types[key] = data;
         }
         data.WeightedMethods += metric.Cyclomatic;
@@ -270,7 +270,7 @@ public sealed class RepositoryAnalyzer
             var key = Key(sym);
             if (!types.TryGetValue(key, out var data))
             {
-                data = new TypeData { Key = key };
+                data = new TypeData { TypeKey = key };
                 types[key] = data;
             }
 
@@ -311,7 +311,7 @@ public sealed class RepositoryAnalyzer
         {
             if (type is not INamedTypeSymbol named) return;
             if (named.TypeKind == TypeKind.Error) return;
-            var original = (INamedTypeSymbol)named.OriginalDefinition;
+            var original = named.OriginalDefinition;
             // Coupling counts non-primitive types: the filter is on the original definition, so a
             // constructed IEnumerable<T> / Nullable<T> (whose open form is a special type) is excluded.
             if (original.SpecialType != SpecialType.None) return;
@@ -392,10 +392,8 @@ public sealed class RepositoryAnalyzer
 
         foreach (var data in types.Values)
         {
-            var edges = new HashSet<string>();
-            foreach (var rk in data.ReferencedKeys)
-                if (inRepo.Contains(rk)) edges.Add(rk);
-            edgesFrom[data.Key] = edges;
+            var edges = new HashSet<string>(data.ReferencedKeys.Where(inRepo.Contains));
+            edgesFrom[data.TypeKey] = edges;
 
             double avgMi = data.Maintainabilities.Count > 0
                 ? Math.Round(data.Maintainabilities.Average(), 1)
@@ -412,7 +410,7 @@ public sealed class RepositoryAnalyzer
                 data.FieldCount,
                 data.WeightedMethods,
                 data.DepthOfInheritance,
-                childCount.GetValueOrDefault(data.Key),
+                childCount.GetValueOrDefault(data.TypeKey),
                 data.ReferencedKeys.Count, // total class coupling (incl. external types)
                 edges.Count,                // in-repo coupling (the actionable subset)
                 Lcom4(data.LcomMethods),
@@ -431,32 +429,49 @@ public sealed class RepositoryAnalyzer
         var indexBySymbol = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
         for (int i = 0; i < n; i++) indexBySymbol[methods[i].Symbol] = i;
 
-        var parent = new int[n];
-        for (int i = 0; i < n; i++) parent[i] = i;
-
-        int Find(int x)
-        {
-            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-            return x;
-        }
-        void Union(int a, int b) => parent[Find(a)] = Find(b);
+        var uf = new UnionFind(n);
 
         for (int i = 0; i < n; i++)
             foreach (var callee in methods[i].Calls)
                 if (indexBySymbol.TryGetValue(callee, out int j))
-                    Union(i, j);
+                    uf.Union(i, j);
 
         for (int i = 0; i < n; i++)
             for (int j = i + 1; j < n; j++)
                 if (methods[i].Members.Overlaps(methods[j].Members))
-                    Union(i, j);
+                    uf.Union(i, j);
 
-        var roots = new HashSet<int>();
-        for (int i = 0; i < n; i++) roots.Add(Find(i));
-        return roots.Count;
+        return uf.ComponentCount();
     }
 
-    private static IReadOnlyList<NamespaceMetric> BuildNamespaceMetrics(
+    /// <summary>Path-compressing union-find over method indices; the component count is the LCOM4.</summary>
+    private sealed class UnionFind
+    {
+        private readonly int[] _parent;
+
+        public UnionFind(int n)
+        {
+            _parent = new int[n];
+            for (int i = 0; i < n; i++) _parent[i] = i;
+        }
+
+        public int Find(int x)
+        {
+            while (_parent[x] != x) { _parent[x] = _parent[_parent[x]]; x = _parent[x]; }
+            return x;
+        }
+
+        public void Union(int a, int b) => _parent[Find(a)] = Find(b);
+
+        public int ComponentCount()
+        {
+            var roots = new HashSet<int>();
+            for (int i = 0; i < _parent.Length; i++) roots.Add(Find(i));
+            return roots.Count;
+        }
+    }
+
+    private static List<NamespaceMetric> BuildNamespaceMetrics(
         IEnumerable<TypeData> types,
         Dictionary<string, HashSet<string>> edgesFrom)
     {
@@ -467,7 +482,7 @@ public sealed class RepositoryAnalyzer
 
         foreach (var data in types)
         {
-            nsByKey[data.Key] = data.Namespace;
+            nsByKey[data.TypeKey] = data.Namespace;
             if (!members.TryGetValue(data.Namespace, out var set))
             {
                 set = new HashSet<string>();
@@ -475,7 +490,7 @@ public sealed class RepositoryAnalyzer
                 counts[data.Namespace] = 0;
                 abstractCounts[data.Namespace] = 0;
             }
-            set.Add(data.Key);
+            set.Add(data.TypeKey);
             counts[data.Namespace]++;
             if (data.IsAbstract) abstractCounts[data.Namespace]++;
         }
@@ -484,54 +499,60 @@ public sealed class RepositoryAnalyzer
 
         foreach (var ns in members.Keys)
         {
-            var inside = members[ns];
-
-            var efferent = new HashSet<string>();
-            foreach (var typeKey in inside)
-            {
-                if (!edgesFrom.TryGetValue(typeKey, out var targets)) continue;
-                foreach (var target in targets)
-                    if (nsByKey.TryGetValue(target, out var targetNs) && targetNs != ns)
-                        efferent.Add(target);
-            }
-
-            var afferent = new HashSet<string>();
-            foreach (var (source, targets) in edgesFrom)
-            {
-                if (!nsByKey.TryGetValue(source, out var sourceNs) || sourceNs == ns) continue;
-                foreach (var target in targets)
-                {
-                    if (inside.Contains(target))
-                    {
-                        afferent.Add(source);
-                        break;
-                    }
-                }
-            }
-
-            int ce = efferent.Count;
-            int ca = afferent.Count;
-            double instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
-            double abstractness = counts[ns] == 0 ? 0.0 : (double)abstractCounts[ns] / counts[ns];
-            double distance = Math.Abs(abstractness + instability - 1.0);
-
-            result.Add(new NamespaceMetric(
-                ns,
-                counts[ns],
-                abstractCounts[ns],
-                Math.Round(abstractness, 2),
-                ca,
-                ce,
-                Math.Round(instability, 2),
-                Math.Round(distance, 2)));
+            int ce = Efferent(members[ns], ns, edgesFrom, nsByKey).Count;
+            int ca = Afferent(members[ns], ns, edgesFrom, nsByKey).Count;
+            result.Add(NamespaceMetricOf(ns, counts[ns], abstractCounts[ns], ca, ce));
         }
 
         return result.OrderBy(n => n.Name).ToList();
     }
 
+    /// <summary>In-repo types outside <paramref name="ns"/> that types in <paramref name="ns"/> depend on (Ce).</summary>
+    private static HashSet<string> Efferent(
+        HashSet<string> inside, string ns,
+        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey)
+    {
+        var efferent = new HashSet<string>();
+        foreach (var typeKey in inside)
+        {
+            if (!edgesFrom.TryGetValue(typeKey, out var targets)) continue;
+            foreach (var target in targets)
+                if (nsByKey.TryGetValue(target, out var targetNs) && targetNs != ns)
+                    efferent.Add(target);
+        }
+        return efferent;
+    }
+
+    /// <summary>In-repo types outside <paramref name="ns"/> that depend on a type in <paramref name="ns"/> (Ca).</summary>
+    private static HashSet<string> Afferent(
+        HashSet<string> inside, string ns,
+        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey)
+    {
+        var afferent = new HashSet<string>();
+        foreach (var (source, targets) in edgesFrom)
+        {
+            if (!nsByKey.TryGetValue(source, out var sourceNs) || sourceNs == ns) continue;
+            if (targets.Any(inside.Contains)) afferent.Add(source);
+        }
+        return afferent;
+    }
+
+    /// <summary>Robert Martin's abstractness/instability/distance from afferent + efferent counts.</summary>
+    private static NamespaceMetric NamespaceMetricOf(string ns, int typeCount, int abstractCount, int ca, int ce)
+    {
+        double instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
+        double abstractness = typeCount == 0 ? 0.0 : (double)abstractCount / typeCount;
+        double distance = Math.Abs(abstractness + instability - 1.0);
+
+        return new NamespaceMetric(
+            ns, typeCount, abstractCount,
+            Math.Round(abstractness, 2), ca, ce,
+            Math.Round(instability, 2), Math.Round(distance, 2));
+    }
+
     // ---- File discovery / references. ----
 
-    private (List<SyntaxTree> Trees, Counters Counts) ParseTrees(CliOptions options)
+    private static (List<SyntaxTree> Trees, Counters Counts) ParseTrees(CliOptions options)
     {
         var trees = new List<SyntaxTree>();
         var counts = new Counters();
@@ -577,17 +598,13 @@ public sealed class RepositoryAnalyzer
     private static bool IsExcluded(string file, IReadOnlyList<string> excludes)
     {
         var p = file.Replace('\\', '/');
-        foreach (var d in DefaultExcludes)
-            if (p.Contains(d)) return true;
+        if (DefaultExcludes.Any(p.Contains)) return true;
 
         var name = Path.GetFileName(file);
         if (name.EndsWith(".g.cs") || name.EndsWith(".g.i.cs")
             || name.EndsWith(".Designer.cs") || name.EndsWith(".AssemblyInfo.cs")) return true;
 
-        foreach (var pattern in excludes)
-            if (MatchesGlob(p, pattern)) return true;
-
-        return false;
+        return excludes.Any(pattern => MatchesGlob(p, pattern));
     }
 
     /// <summary>Minimal glob: no wildcard = substring match (handy for dir names); else `*`/`**` globbing.</summary>
@@ -599,8 +616,10 @@ public sealed class RepositoryAnalyzer
 
         var regex = "^.*" + System.Text.RegularExpressions.Regex.Escape(pattern)
             .Replace("\\*\\*", ".*").Replace("\\*", "[^/]*") + ".*$";
+        // Bound the match: a pathological glob/path must not let the regex engine run unbounded.
         return System.Text.RegularExpressions.Regex.IsMatch(
-            normalizedPath, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            normalizedPath, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
     }
 
     /// <summary>Stable content fingerprint for duplicate collapsing (worktrees, vendored copies).</summary>
@@ -608,7 +627,7 @@ public sealed class RepositoryAnalyzer
         => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(source)));
 
-    private static IReadOnlyList<MetadataReference> LoadReferences()
+    private static List<MetadataReference> LoadReferences()
     {
         var refs = new List<MetadataReference>();
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is not string tpa) return refs;
@@ -642,7 +661,7 @@ public sealed class RepositoryAnalyzer
     /// <summary>Compact per-type facts; holds no <see cref="SemanticModel"/>, only strings and symbols.</summary>
     private sealed class TypeData
     {
-        public string Key = "";
+        public string TypeKey = "";
         public string Name = "";
         public string Namespace = "";
         public string File = "";
@@ -760,7 +779,7 @@ public sealed class RepositoryAnalyzer
             foreach (var m in other._flagged.Items) _flagged.Add(m);
         }
 
-        public IReadOnlyList<MethodMetric> Flagged() => _flagged.Items
+        public List<MethodMetric> Flagged() => _flagged.Items
             .OrderByDescending(m => Diagnostics.MethodSeverity(m))
             .ThenBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.StartLine)
             .ToList();
