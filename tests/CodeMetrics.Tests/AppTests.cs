@@ -1,0 +1,177 @@
+using System.Text.Json;
+using Xunit;
+
+namespace CodeMetrics.Tests;
+
+/// <summary>
+/// End-to-end tests that drive <see cref="App.Run"/>, exercising the CLI wiring, the console
+/// reporter, and the streaming JSON writer (the previously untested presentation/entry layers).
+/// </summary>
+public class AppTests : IDisposable
+{
+    private readonly string _dir;
+
+    public AppTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "cm-app-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); }
+        catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {_dir}: {ex.Message}"); }
+    }
+
+    // A nested method (triggers a deep-nesting diagnosis) plus two coupled types in a namespace
+    // (populates the type and namespace tables) — enough to exercise every console section with data.
+    private const string RichSource = """
+        namespace N;
+        public class A
+        {
+            private int _f;
+            public int Get() => _f;
+            public void Set(int v) { _f = v; }
+            public B Make() => new B();
+            public void Deep(int x)
+            {
+                if (x > 0) { if (x > 1) { if (x > 2) { if (x > 3) { System.Console.WriteLine(x); } } } }
+            }
+        }
+        public class B { public void Hello() { } }
+        """;
+
+    private string WriteSrc(string name, string content)
+    {
+        var full = Path.Combine(_dir, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content);
+        return full;
+    }
+
+    private static (int Code, string Out, string Err) Run(params string[] args)
+    {
+        var oldOut = Console.Out;
+        var oldErr = Console.Error;
+        var so = new StringWriter();
+        var se = new StringWriter();
+        try
+        {
+            Console.SetOut(so);
+            Console.SetError(se);
+            int code = App.Run(args);
+            return (code, so.ToString(), se.ToString());
+        }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Console.SetError(oldErr);
+        }
+    }
+
+    [Fact]
+    public void NoArgsPrintsUsageAndReturns1()
+    {
+        var (code, outp, _) = Run();
+        Assert.Equal(1, code);
+        Assert.Contains("codemetrics <path>", outp);
+    }
+
+    [Fact]
+    public void MissingPathReturns1()
+    {
+        var (code, _, err) = Run(Path.Combine(_dir, "does-not-exist"));
+        Assert.Equal(1, code);
+        Assert.Contains("path not found", err);
+    }
+
+    [Fact]
+    public void ConsoleReportRendersEverySection()
+    {
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        Assert.Contains("REPOSITORY SUMMARY", outp);
+        Assert.Contains("DIAGNOSES", outp);
+        Assert.Contains("Deeply nested method", outp);             // a populated diagnosis row
+        Assert.Contains("METHODS BY CYCLOMATIC COMPLEXITY", outp);
+        Assert.Contains("METHODS BY COGNITIVE COMPLEXITY", outp);
+        Assert.Contains("METHODS BY LOWEST MAINTAINABILITY INDEX", outp);
+        Assert.Contains("TYPES BY CLASS COUPLING", outp);
+        Assert.Contains("NAMESPACES", outp);
+    }
+
+    [Fact]
+    public void NoSemanticPrintsNoneForTypeAndNamespaceTables()
+    {
+        WriteSrc("empty.cs", "class Empty { }"); // no methods -> method tables also say "none"
+        var (code, outp, _) = Run(_dir, "--no-semantic");
+
+        Assert.Equal(0, code);
+        Assert.Contains("syntactic only", outp);
+        Assert.Contains("none", outp);
+    }
+
+    [Fact]
+    public void JsonFileIsWrittenWithEverySection()
+    {
+        WriteSrc("src.cs", RichSource);
+        var jsonPath = Path.Combine(_dir, "out.json");
+
+        var (code, _, err) = Run(_dir, "--json", jsonPath);
+
+        Assert.Equal(0, code);
+        Assert.Contains("wrote", err);
+        Assert.True(File.Exists(jsonPath));
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("Methods").GetArrayLength() >= 4);
+        Assert.Equal(2, root.GetProperty("Types").GetArrayLength());
+        Assert.NotEqual(0, root.GetProperty("Namespaces").GetArrayLength());
+        Assert.Equal(1, root.GetProperty("Meta").GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal("N", root.GetProperty("Namespaces")[0].GetProperty("Name").GetString());
+    }
+
+    [Fact]
+    public void JsonToStdoutFormatReturnsZero()
+    {
+        // The stdout JSON sink writes to the real file descriptor (not the redirected writer), so we
+        // only assert the run succeeds — this exercises JsonResultStream.ToStdout / Begin / Finish.
+        WriteSrc("src.cs", "class C { void M() { } }");
+        var (code, _, _) = Run(_dir, "--format", "json");
+        Assert.Equal(0, code);
+    }
+
+    [Fact]
+    public void GateBreachReturns2()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        var (code, _, err) = Run(_dir, "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(2, code);
+        Assert.Contains("gate:", err);
+    }
+
+    [Fact]
+    public void MalformedConfigReturns1()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var cfg = WriteSrc("bad.dependably-check", "{ not json ");
+        var (code, _, err) = Run(_dir, "--config", cfg);
+
+        Assert.Equal(1, code);
+        Assert.Contains("config error", err);
+    }
+
+    [Fact]
+    public void SingleFilePathIsAccepted()
+    {
+        var file = WriteSrc("solo.cs", "class C { void M() { } }");
+        var (code, outp, _) = Run(file);
+
+        Assert.Equal(0, code);
+        Assert.Contains("REPOSITORY SUMMARY", outp);
+    }
+}

@@ -2,6 +2,8 @@ bin/
 obj/
 artifacts/
 .nuget/
+coverage/
+TestResults/
 sbom.json
 *.user
 *.DS_Store

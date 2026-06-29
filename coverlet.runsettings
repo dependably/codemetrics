@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drives the "XPlat Code Coverage" collector to emit an OpenCover report that the
+     SonarScanner for .NET imports via sonar.cs.opencover.reportsPaths. -->
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat code coverage">
+        <Configuration>
+          <Format>opencover</Format>
+          <!-- Measure the tool's own assembly only; exclude the test assembly. -->
+          <Exclude>[CodeMetrics.Tests]*</Exclude>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>
