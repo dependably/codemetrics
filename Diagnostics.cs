@@ -152,8 +152,11 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         var loc = System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* is internally incohesive *and* non-trivial in size.
-        if (t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8)
+        // God class: depends on much *and* is internally incohesive *and* actually does a lot of
+        // work. The WMC floor is what distinguishes a god class from a composition root / DI
+        // registration façade — those also have high coupling and (by construction) high LCOM4,
+        // but their methods are trivial (e.g. a `*StartupExtensions` with WMC 9 across 9 methods).
+        if (t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8 && t.WeightedMethods >= 20)
             yield return new Diagnosis("god-class", "God class",
                 t.InRepoCoupling >= 30 || t.Lcom4 >= 6 ? Severity.High : Severity.Medium,
                 t.Name, loc,
@@ -166,8 +169,12 @@ public static class Diagnostics
                 t.Name, loc,
                 $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
 
-        // Low cohesion on its own (when not already flagged as a god class).
-        else if (t.Lcom4 >= 8)
+        // Low cohesion on its own (when not already flagged as a god class). LCOM4 measures
+        // methods sharing instance fields, so it is only meaningful for a class that *has* state
+        // and does real work: a stateless static helper (FieldCount 0 — e.g. BlobKeys,
+        // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
+        // problem. Require instance state and a non-trivial WMC before calling it incohesive.
+        else if (t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
                 $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");

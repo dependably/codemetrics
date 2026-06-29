@@ -10,8 +10,9 @@ public class DiagnosticsExtraTests
         => new(name, type, ns, file, 1, 1, parameters, cyclomatic, cognitive, 0, mi, nesting);
 
     private static TypeMetric Type(string name = "C", string ns = "App", string file = "C.cs",
-        int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1)
-        => new(name, ns, file, "class", false, 10, methodCount, 0, wmc, dit, children, coupling, inRepo, lcom, 100);
+        int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1,
+        int fieldCount = 0)
+        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100);
 
     private static NamespaceMetric Ns(string name = "App", int typeCount = 3, int abstractCount = 0,
         double abstractness = 0.0, int ca = 8, int ce = 1, double instability = 0.1, double distance = 0.8)
@@ -98,16 +99,25 @@ public class DiagnosticsExtraTests
     [Fact]
     public void LowCohesionWithoutGodClass()
     {
-        // LCOM4 >= 8 but low coupling and few methods -> "low-cohesion", not "god-class".
-        var ds = Diagnostics.ForType(Type(lcom: 8, inRepo: 1, methodCount: 2)).ToList();
+        // LCOM4 >= 8 with state and real work but low coupling/few methods -> "low-cohesion", not "god-class".
+        var ds = Diagnostics.ForType(Type(lcom: 8, inRepo: 1, methodCount: 2, wmc: 30, fieldCount: 3)).ToList();
         Assert.Contains(ds, d => d.Kind == "low-cohesion");
         Assert.DoesNotContain(ds, d => d.Kind == "god-class");
     }
 
     [Fact]
+    public void LowCohesionNotFlaggedForStatelessHelper()
+    {
+        // A stateless static helper (FieldCount 0) has an LCOM4 of ~method-count by construction;
+        // that is not a cohesion problem, so it must not be flagged.
+        var ds = Diagnostics.ForType(Type(lcom: 9, inRepo: 1, methodCount: 10, wmc: 31, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
+    }
+
+    [Fact]
     public void HighSeverityGodClass()
         => Assert.Equal(Severity.High,
-            Diagnostics.ForType(Type(inRepo: 30, lcom: 6, methodCount: 10)).First(d => d.Kind == "god-class").Severity);
+            Diagnostics.ForType(Type(inRepo: 30, lcom: 6, methodCount: 10, wmc: 30)).First(d => d.Kind == "god-class").Severity);
 
     [Fact]
     public void ArchitecturalRigidityNamespace()

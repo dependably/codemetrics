@@ -9,8 +9,9 @@ public class DiagnosticsTests
         => new(name, type, ns, file, 1, 1, parameters, cyclomatic, cognitive, 0, mi, nesting);
 
     private static TypeMetric Type(string name = "C", string ns = "App", string file = "C.cs",
-        int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1)
-        => new(name, ns, file, "class", false, 10, methodCount, 0, wmc, dit, children, coupling, inRepo, lcom, 100);
+        int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1,
+        int fieldCount = 0)
+        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100);
 
     [Theory]
     [InlineData(5, Severity.None)]
@@ -31,10 +32,20 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassRequiresCouplingCohesionAndSize()
     {
-        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10)), d => d.Kind == "god-class");
+        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
         // Below any one threshold -> not a god class.
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10)), d => d.Kind == "god-class");
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10)), d => d.Kind == "god-class");
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void GodClassNotFlaggedForTrivialCompositionRoot()
+    {
+        // High coupling + high LCOM4 but trivial WMC = a DI registration / composition façade,
+        // not a god class. It must not be relabeled as low-cohesion either.
+        var ds = Diagnostics.ForType(Type(inRepo: 62, lcom: 9, methodCount: 9, wmc: 9, fieldCount: 2)).ToList();
+        Assert.DoesNotContain(ds, d => d.Kind == "god-class");
+        Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
     }
 
     [Fact]
