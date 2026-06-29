@@ -64,8 +64,9 @@ public class DiagnosticsExtraTests
     [Fact]
     public void ComplexMethodWithoutHotspotIsFlagged()
     {
-        // High cyclomatic but healthy MI -> not a hotspot, not deep, no long params -> "complex-method".
-        var d = Diagnostics.ForMethod(Method(cyclomatic: 25, mi: 100));
+        // Genuinely complex (cognitive in the Medium band, not just branch count), healthy MI ->
+        // not a hotspot, not a flat dispatch table, not deep, no long params -> "complex-method".
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 25, cognitive: 16, mi: 100));
         Assert.NotNull(d);
         Assert.Equal("complex-method", d!.Kind);
     }
