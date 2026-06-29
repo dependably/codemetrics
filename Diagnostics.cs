@@ -1,5 +1,10 @@
 namespace CodeMetrics;
 
+// S109 (magic numbers): this file IS the interpretation layer — the per-metric severity-band edges
+// and rule thresholds ARE the domain model (CLAUDE.md: "Thresholds live here; tune them here").
+// Naming each band edge would obscure, not clarify, the tables, so the literals are kept in place.
+#pragma warning disable S109
+
 /// <summary>
 /// Turns raw metrics into interpreted conclusions: per-metric severity bands, and a small rules
 /// engine that emits *named* diagnoses by combining metrics (a single high number is rarely a smell;

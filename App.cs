@@ -9,6 +9,9 @@ namespace CodeMetrics;
 /// </summary>
 public static class App
 {
+    /// <summary>Process exit code when a <c>--fail-on</c> threshold is breached (the CI gate).</summary>
+    private const int GateBreachExitCode = 2;
+
     public static int Run(string[] args)
     {
         var options = CliArgs.Parse(args);
@@ -46,7 +49,7 @@ public static class App
         if (options.FailOn.Count > 0 && report.Meta.GateBreaches > 0)
         {
             Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
-            return 2;
+            return GateBreachExitCode;
         }
 
         return 0;

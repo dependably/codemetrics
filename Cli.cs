@@ -25,30 +25,34 @@ public static class CliArgs
 
         var b = new Builder();
         for (int i = 0; i < args.Length; i++)
-        {
-            switch (args[i])
-            {
-                case "--no-semantic":
-                    b.NoSemantic = true;
-                    break;
-                case "--no-dedup":
-                    b.NoDedup = true;
-                    break;
-                case "-h":
-                case "--help":
-                    return null;
-                default:
-                    // Flags that take a value consume the next token; everything else is the path.
-                    if (ValuedOptions.Contains(args[i]))
-                    {
-                        if (++i >= args.Length || !ApplyValued(b, args[i - 1], args[i])) return null;
-                    }
-                    else b.Path ??= args[i];
-                    break;
-            }
-        }
+            if (!Consume(b, args, ref i)) return null; // help requested or a malformed flag
 
         return b.Build();
+    }
+
+    /// <summary>
+    /// Applies the token at <paramref name="i"/> to the builder, advancing <paramref name="i"/> past a
+    /// consumed value. Returns false to abort parsing (help requested, or a flag is missing/invalid).
+    /// </summary>
+    private static bool Consume(Builder b, string[] args, ref int i)
+    {
+        switch (args[i])
+        {
+            case "--no-semantic":
+                b.NoSemantic = true;
+                return true;
+            case "--no-dedup":
+                b.NoDedup = true;
+                return true;
+            case "-h":
+            case "--help":
+                return false;
+            default:
+                // Flags that take a value consume the next token; everything else is the path.
+                if (!ValuedOptions.Contains(args[i])) { b.Path ??= args[i]; return true; }
+                if (++i >= args.Length) return false;
+                return ApplyValued(b, args[i - 1], args[i]);
+        }
     }
 
     /// <summary>Flags that consume the following token as their value.</summary>

@@ -5,6 +5,11 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CodeMetrics;
 
+// S109 (magic numbers): the residual literals here are rounding precision (Math.Round(x, 2)), the
+// diagnoses candidate-pool floor (Math.Max(50, top)) and similar — accepted in place rather than
+// risk an edit to this dense, memory-tuned file (CLAUDE.md), mirroring the existing OP004 exemption.
+#pragma warning disable S109
+
 /// <summary>
 /// Analyzes a repository or a single file. The design splits two tiers that scale very differently:
 ///
