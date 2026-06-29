@@ -8,12 +8,14 @@ namespace CodeMetrics;
 /// overriding the former). Recognised keys:
 /// <code>
 /// { "codemetrics": {
-///     "failOn":  { "cyclomatic": 25, "cognitive": 30, "nesting": 5, "lcom4": 4, "coupling": 20, "mi": 20 },
+///     "failOn":  { "severity": "high", "cyclomatic": 25, "cognitive": 30, "nesting": 5, "lcom4": 4, "coupling": 20, "mi": 20 },
 ///     "exclude": ["**/Generated/**", "Migrations"]
 /// } }
 /// </code>
-/// CLI options merge over the file: <c>--fail-on</c> overrides a config threshold for the same
-/// metric, and <c>--exclude</c> adds to the config's globs. Unknown keys/sections are ignored.
+/// The <c>failOn.severity</c> key gates on interpreted-diagnosis severity (the same ladder the CLI
+/// <c>--fail-on severity=</c> accepts). CLI options merge over the file: <c>--fail-on</c> overrides a
+/// config threshold for the same metric (and a CLI severity overrides a config severity), and
+/// <c>--exclude</c> adds to the config's globs. Unknown keys/sections are ignored.
 /// </summary>
 public sealed class CodeMetricsConfig
 {
@@ -22,20 +24,25 @@ public sealed class CodeMetricsConfig
     private static readonly HashSet<string> FailOnMetrics =
         new(StringComparer.OrdinalIgnoreCase) { "cyclomatic", "cognitive", "mi", "nesting", "lcom4", "coupling" };
 
-    private CodeMetricsConfig(IReadOnlyDictionary<string, double> failOn, IReadOnlyList<string> exclude)
+    private CodeMetricsConfig(
+        IReadOnlyDictionary<string, double> failOn, IReadOnlyList<string> exclude, Severity? failOnSeverity)
     {
         FailOn = failOn;
         Exclude = exclude;
+        FailOnSeverity = failOnSeverity;
     }
 
     /// <summary>Metric thresholds (metric name → value), validated against the known metrics.</summary>
     public IReadOnlyDictionary<string, double> FailOn { get; }
 
+    /// <summary>Severity gate from <c>failOn.severity</c> (trip on any diagnosis at-or-above), or null.</summary>
+    public Severity? FailOnSeverity { get; }
+
     /// <summary>Exclude globs to add to any passed on the command line.</summary>
     public IReadOnlyList<string> Exclude { get; }
 
     /// <summary>An empty config (no gates, no excludes), used when no file is found.</summary>
-    public static CodeMetricsConfig Empty { get; } = new(new Dictionary<string, double>(), []);
+    public static CodeMetricsConfig Empty { get; } = new(new Dictionary<string, double>(), [], null);
 
     /// <summary>
     /// Loads the config. When <paramref name="explicitPath"/> is given it is read directly;
@@ -90,16 +97,17 @@ public sealed class CodeMetricsConfig
             var failOn = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             var exclude = new List<string>();
             var seenExclude = new HashSet<string>(StringComparer.Ordinal);
+            Severity? failOnSeverity = null;
 
             // common first, then codemetrics overrides/extends.
             foreach (var section in new[] { "common", "codemetrics" })
             {
                 if (GetObject(root, section) is not { } s) continue;
-                ReadFailOn(s, failOn);
+                ReadFailOn(s, failOn, ref failOnSeverity);
                 ReadExclude(s, exclude, seenExclude);
             }
 
-            return new CodeMetricsConfig(failOn, exclude);
+            return new CodeMetricsConfig(failOn, exclude, failOnSeverity);
         }
         catch (JsonException ex)
         {
@@ -107,13 +115,23 @@ public sealed class CodeMetricsConfig
         }
     }
 
-    private static void ReadFailOn(JsonElement section, Dictionary<string, double> into)
+    private static void ReadFailOn(JsonElement section, Dictionary<string, double> into, ref Severity? severity)
     {
         if (!section.TryGetProperty("failOn", out var failOn) || failOn.ValueKind != JsonValueKind.Object)
             return;
 
         foreach (var prop in failOn.EnumerateObject())
         {
+            // The `severity` key gates on diagnosis severity (a ladder string), parsed with the same
+            // mapping as the CLI's --fail-on severity=. A later section (codemetrics) overrides common.
+            if (prop.Name.Equals("severity", StringComparison.OrdinalIgnoreCase))
+            {
+                if (prop.Value.ValueKind == JsonValueKind.String
+                    && CliArgs.ParseFailOnSeverity(prop.Value.GetString() ?? "") is { } level)
+                    severity = level;
+                continue;
+            }
+
             if (!FailOnMetrics.Contains(prop.Name)) continue;
             if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var value))
                 into[prop.Name.ToLowerInvariant()] = value;

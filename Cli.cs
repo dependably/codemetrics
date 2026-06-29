@@ -164,6 +164,14 @@ public static class CliArgs
         };
 
     /// <summary>
+    /// Maps a Dependably severity-ladder token (critical|high|moderate|low|info) to the internal
+    /// <see cref="Severity"/> band, or null if unrecognised. Shared so the CLI <c>--fail-on
+    /// severity=</c> and the <c>.dependably-check</c> <c>failOn.severity</c> key accept the same levels.
+    /// </summary>
+    internal static Severity? ParseFailOnSeverity(string value) =>
+        FailOnSeverityLevels.TryGetValue(value, out var level) ? level : null;
+
+    /// <summary>
     /// Parses one <c>--fail-on key=value</c> spec into the builder. Two forms share the parser:
     /// <c>severity=&lt;critical|high|moderate|low|info&gt;</c> (the unified gate — trip on any diagnosis
     /// at-or-above the level) and <c>&lt;metric&gt;=&lt;number&gt;</c> (the per-metric threshold gate).
@@ -178,7 +186,7 @@ public static class CliArgs
 
         if (key == "severity")
         {
-            if (!FailOnSeverityLevels.TryGetValue(value, out var level)) return false;
+            if (ParseFailOnSeverity(value) is not { } level) return false;
             b.FailOnSeverity = level;
             return true;
         }

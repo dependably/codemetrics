@@ -49,6 +49,31 @@ public class CodeMetricsConfigTests : IDisposable
     }
 
     [Fact]
+    public void ReadsFailOnSeverity()
+    {
+        var path = Write(".dependably-check",
+            """{ "codemetrics": { "failOn": { "severity": "high", "cyclomatic": 25 } } }""");
+        var cfg = CodeMetricsConfig.Load(path, _dir);
+        Assert.Equal(Severity.High, cfg.FailOnSeverity);
+        Assert.Equal(25, cfg.FailOn["cyclomatic"]); // severity coexists with metric thresholds
+    }
+
+    [Fact]
+    public void IgnoresUnknownFailOnSeverity()
+    {
+        var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "bogus" } } }""");
+        Assert.Null(CodeMetricsConfig.Load(path, _dir).FailOnSeverity);
+    }
+
+    [Fact]
+    public void CodemetricsSeverityOverridesCommon()
+    {
+        var path = Write(".dependably-check",
+            """{ "common": { "failOn": { "severity": "low" } }, "codemetrics": { "failOn": { "severity": "critical" } } }""");
+        Assert.Equal(Severity.Critical, CodeMetricsConfig.Load(path, _dir).FailOnSeverity);
+    }
+
+    [Fact]
     public void MissingExplicitFileThrows()
         => Assert.Throws<FileNotFoundException>(() => CodeMetricsConfig.Load(Path.Combine(_dir, "nope.json"), _dir));
 
