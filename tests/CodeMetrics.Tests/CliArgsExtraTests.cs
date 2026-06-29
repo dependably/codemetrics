@@ -8,7 +8,7 @@ public class CliArgsExtraTests
     [Fact]
     public void FormatJsonAndJsonFileParse()
     {
-        var o = CliArgs.Parse(new[] { "--format", "json", "--json", "out.json", "p" })!;
+        var o = CliArgs.Parse(new[] { "--format", "json", "--json", "out.json", "p" }).Options!;
         Assert.Equal(OutputFormat.Json, o.Format);
         Assert.Equal("out.json", o.JsonPath);
         Assert.Equal("p", o.Path);
@@ -17,36 +17,36 @@ public class CliArgsExtraTests
     [Fact]
     public void FormatConsoleIsDefaultForUnknownValue()
     {
-        var o = CliArgs.Parse(new[] { "--format", "xml", "p" })!;
+        var o = CliArgs.Parse(new[] { "--format", "xml", "p" }).Options!;
         Assert.Equal(OutputFormat.Console, o.Format);
     }
 
-    // P0: an unrecognized flag-looking token is now rejected (returns null -> usage error, non-zero
-    // exit) instead of being swallowed as the path. Swallowing a typo'd flag (e.g. `--fail-no` for
-    // `--fail-on`) silently dropped the CI gate, letting a dirty repo exit 0.
+    // An unrecognized flag-looking token is rejected as a usage error (-> exit 2) instead of being
+    // swallowed as the path. Swallowing a typo'd flag (e.g. `--fail-no` for `--fail-on`) silently
+    // dropped the CI gate, letting a dirty repo exit 0.
     [Fact]
     public void UnknownFlagIsRejected()
-        => Assert.Null(CliArgs.Parse(new[] { "--unknown-flag", "p" }));
+        => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "--unknown-flag", "p" }).Status);
 
     [Fact]
     public void TypoedValuedFlagIsRejected() // e.g. `--fail-no` instead of `--fail-on`
-        => Assert.Null(CliArgs.Parse(new[] { "p", "--fail-no", "cyclomatic=1" }));
+        => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "p", "--fail-no", "cyclomatic=1" }).Status);
 
     [Fact]
     public void NonFlagTokenIsStillAcceptedAsPath()
     {
-        var o = CliArgs.Parse(new[] { "some-path" })!;
+        var o = CliArgs.Parse(new[] { "some-path" }).Options!;
         Assert.Equal("some-path", o.Path);
     }
 
     [Fact]
-    public void ValuedOptionWithoutValueIsNull()
-        => Assert.Null(CliArgs.Parse(new[] { "p", "--json" }));
+    public void ValuedOptionWithoutValueIsUsageError()
+        => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "p", "--json" }).Status);
 
     [Fact]
     public void FirstNonFlagWinsAsPath()
     {
-        var o = CliArgs.Parse(new[] { "first", "second" })!;
+        var o = CliArgs.Parse(new[] { "first", "second" }).Options!;
         Assert.Equal("first", o.Path);
     }
 

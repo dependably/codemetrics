@@ -47,8 +47,10 @@ dotnet tool uninstall --global Dependably.CodeMetrics
 ```
 codemetrics <path> [--format console|json] [--json <file>] [--top N] [--no-semantic]
             [--max-degree N] [--no-dedup] [--exclude <glob>] [--fail-on <metric>=<value>]
-            [--config <file>]
+            [--config <file>] [--help] [--version]
 ```
+
+`--help` prints this usage and `--version` prints the tool version; both exit 0.
 
 The analysis runs in parallel and streams its per method output, so it stays fast and flat on memory as repositories grow. `--max-degree` caps the worker count, which defaults to the number of processors.
 
@@ -56,7 +58,17 @@ The semantic metrics need a single compilation over every file, so that pass kee
 
 Byte-identical files are collapsed by default so that vendored copies and git worktrees do not multiply every finding; pass `--no-dedup` to keep them. Build output, `.git`, `node_modules`, and nested checkouts under `.claude` are skipped automatically, and `--exclude <glob>` skips more (repeatable; a pattern with no wildcard matches as a substring, so `--exclude /test/` drops a whole tree).
 
-`--fail-on <metric>=<value>` turns the tool into a CI gate: the process exits non-zero when any finding breaches the threshold. Repeatable. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
+`--fail-on <metric>=<value>` turns the tool into a CI gate: the process exits 1 when any finding breaches the threshold. Repeatable. The metric is one of `cyclomatic`, `cognitive`, `nesting`, `lcom4`, `coupling` (fail above the value) or `mi` (fail below it).
+
+### Exit codes
+
+codemetrics follows the Dependably suite-wide exit-code convention:
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | Ran OK, nothing actionable found (clean). Also `--help` and `--version`. |
+| `1`  | Ran OK, but a `--fail-on` gate was breached — the CI/hook **BLOCK** signal. |
+| `2`  | Usage error (unknown/invalid flag, missing or invalid argument, no path) **or** operational error (bad input path, bad/missing config, or an unexpected internal failure). |
 
 Gate thresholds and excludes can also be set once in a `.dependably-check` file (the config shared across the Dependably suite) instead of repeating flags. codemetrics reads the `codemetrics` section; the file is auto-discovered by walking up from the analyzed path to the repo root, or pointed at with `--config <file>`. Command-line flags win: `--fail-on` overrides a threshold for the same metric, and `--exclude` adds to the configured globs.
 
