@@ -49,7 +49,19 @@ public static class CliArgs
                 return false;
             default:
                 // Flags that take a value consume the next token; everything else is the path.
-                if (!ValuedOptions.Contains(args[i])) { b.Path ??= args[i]; return true; }
+                if (!ValuedOptions.Contains(args[i]))
+                {
+                    // Reject an unrecognized flag-looking token rather than silently treating it as the
+                    // path. Swallowing a typo'd flag (e.g. `--fail-no` for `--fail-on`) would drop the CI
+                    // gate and let a dirty repo exit 0 — a silent correctness failure. Usage error path.
+                    if (args[i].StartsWith('-'))
+                    {
+                        Console.Error.WriteLine($"unknown option: '{args[i]}'");
+                        return false;
+                    }
+                    b.Path ??= args[i];
+                    return true;
+                }
                 if (++i >= args.Length) return false;
                 return ApplyValued(b, args[i - 1], args[i]);
         }

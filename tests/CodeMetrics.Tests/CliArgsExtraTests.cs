@@ -21,11 +21,22 @@ public class CliArgsExtraTests
         Assert.Equal(OutputFormat.Console, o.Format);
     }
 
+    // P0: an unrecognized flag-looking token is now rejected (returns null -> usage error, non-zero
+    // exit) instead of being swallowed as the path. Swallowing a typo'd flag (e.g. `--fail-no` for
+    // `--fail-on`) silently dropped the CI gate, letting a dirty repo exit 0.
     [Fact]
-    public void UnknownTokenBecomesPath()
+    public void UnknownFlagIsRejected()
+        => Assert.Null(CliArgs.Parse(new[] { "--unknown-flag", "p" }));
+
+    [Fact]
+    public void TypoedValuedFlagIsRejected() // e.g. `--fail-no` instead of `--fail-on`
+        => Assert.Null(CliArgs.Parse(new[] { "p", "--fail-no", "cyclomatic=1" }));
+
+    [Fact]
+    public void NonFlagTokenIsStillAcceptedAsPath()
     {
-        var o = CliArgs.Parse(new[] { "--unknown-flag" })!;
-        Assert.Equal("--unknown-flag", o.Path);
+        var o = CliArgs.Parse(new[] { "some-path" })!;
+        Assert.Equal("some-path", o.Path);
     }
 
     [Fact]
