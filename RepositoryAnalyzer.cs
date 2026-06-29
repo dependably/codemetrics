@@ -33,6 +33,21 @@ public static class RepositoryAnalyzer
     /// </summary>
     private const int SchemaVersion = 1;
 
+    /// <summary>
+    /// File-count above which the semantic tier is expensive enough that <c>--no-semantic</c> is worth
+    /// suggesting. The semantic pass keeps one compilation over every tree resident (heavy on huge
+    /// repos); <c>--no-semantic</c> is constant-memory. Hint only — it never changes which tier runs.
+    /// </summary>
+    private const int NoSemanticHintFileThreshold = 5000;
+
+    /// <summary>
+    /// Pure decision for whether to nudge the user toward <c>--no-semantic</c>: only when the semantic
+    /// tier is in use (<paramref name="noSemantic"/> false) and the analyzed file set is large. Factored
+    /// out so it is unit-testable and free of any I/O.
+    /// </summary>
+    public static bool ShouldSuggestNoSemantic(int fileCount, bool noSemantic)
+        => !noSemantic && fileCount > NoSemanticHintFileThreshold;
+
     public static AnalysisReport Analyze(CliOptions options, Action<MethodMetric>? methodSink = null)
     {
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxDegree) };
@@ -90,6 +105,15 @@ public static class RepositoryAnalyzer
         CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
     {
         var (trees, counters) = ParseTrees(options);
+
+        // UX hint (stderr only — stdout must stay clean for JSON): on a large repo the semantic tier is
+        // heavy (one compilation over every tree); point the user at the constant-memory escape hatch.
+        // Hint only: it does not change the tier, the result, or the exit code.
+        if (ShouldSuggestNoSemantic(trees.Count, options.NoSemantic))
+            Console.Error.WriteLine(
+                $"codemetrics: analyzing {trees.Count} files with the semantic tier; " +
+                "pass --no-semantic for faster, lower-memory analysis on large repositories.");
+
         var compilation = CSharpCompilation.Create(
             "repo",
             trees,
