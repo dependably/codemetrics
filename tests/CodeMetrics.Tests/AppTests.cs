@@ -70,20 +70,54 @@ public class AppTests : IDisposable
         }
     }
 
+    // Convention: a missing path is a usage error -> exit 2, usage printed to stderr.
     [Fact]
-    public void NoArgsPrintsUsageAndReturns1()
+    public void NoArgsPrintsUsageAndReturns2()
     {
-        var (code, outp, _) = Run();
-        Assert.Equal(1, code);
+        var (code, _, err) = Run();
+        Assert.Equal(2, code);
+        Assert.Contains("codemetrics <path>", err);
+    }
+
+    // Convention: an unknown flag is a usage error -> exit 2.
+    [Fact]
+    public void UnknownFlagReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, err) = Run(_dir, "--bogus");
+        Assert.Equal(2, code);
+        Assert.Contains("unknown option", err);
+    }
+
+    // Convention: a bad input path is an operational error -> exit 2.
+    [Fact]
+    public void MissingPathReturns2()
+    {
+        var (code, _, err) = Run(Path.Combine(_dir, "does-not-exist"));
+        Assert.Equal(2, code);
+        Assert.Contains("path not found", err);
+    }
+
+    // Convention: --help is a success short-circuit -> exit 0, usage printed to stdout.
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    public void HelpReturns0AndPrintsUsage(string flag)
+    {
+        var (code, outp, _) = Run(flag);
+        Assert.Equal(0, code);
         Assert.Contains("codemetrics <path>", outp);
     }
 
+    // Convention: --version is a success short-circuit -> exit 0, prints a version.
     [Fact]
-    public void MissingPathReturns1()
+    public void VersionReturns0AndPrintsVersion()
     {
-        var (code, _, err) = Run(Path.Combine(_dir, "does-not-exist"));
-        Assert.Equal(1, code);
-        Assert.Contains("path not found", err);
+        var (code, outp, _) = Run("--version");
+        Assert.Equal(0, code);
+        Assert.Contains("codemetrics", outp);
+        // A real, non-empty version token follows the tool name (e.g. "codemetrics 0.1.0").
+        Assert.Matches(@"codemetrics\s+\S+", outp);
     }
 
     [Fact]
@@ -181,25 +215,41 @@ public class AppTests : IDisposable
         Assert.Equal(0, code);
     }
 
+    // Convention: a breached --fail-on gate is the BLOCK signal -> exit 1 (not 2).
     [Fact]
-    public void GateBreachReturns2()
+    public void GateBreachReturns1()
     {
         WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
         var (code, _, err) = Run(_dir, "--fail-on", "cyclomatic=1");
 
-        Assert.Equal(2, code);
+        Assert.Equal(1, code);
         Assert.Contains("gate:", err);
     }
 
+    // Convention: a malformed config is an operational error -> exit 2.
     [Fact]
-    public void MalformedConfigReturns1()
+    public void MalformedConfigReturns2()
     {
         WriteSrc("c.cs", "class C { void M() { } }");
         var cfg = WriteSrc("bad.dependably-check", "{ not json ");
         var (code, _, err) = Run(_dir, "--config", cfg);
 
-        Assert.Equal(1, code);
+        Assert.Equal(2, code);
         Assert.Contains("config error", err);
+    }
+
+    // Convention: an unexpected operational failure is caught at the top level -> one-line stderr, exit 2
+    // (not an uncontrolled crash). Induced by targeting --json at a non-existent directory, which throws
+    // when the output stream is opened.
+    [Fact]
+    public void UnexpectedFailureIsCaughtAndReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var badJson = Path.Combine(_dir, "no-such-dir", "out.json");
+        var (code, _, err) = Run(_dir, "--json", badJson);
+
+        Assert.Equal(2, code);
+        Assert.Contains("error:", err);
     }
 
     [Fact]

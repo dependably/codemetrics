@@ -2,6 +2,16 @@ namespace CodeMetrics;
 
 public enum OutputFormat { Console, Json }
 
+/// <summary>
+/// Outcome of parsing the command line. <see cref="Ok"/> carries the parsed <see cref="CliParse.Options"/>;
+/// <see cref="Help"/>/<see cref="Version"/> are success short-circuits (exit 0); <see cref="UsageError"/>
+/// is an invalid invocation (exit 2). Keeps the suite exit-code convention out of the parser itself.
+/// </summary>
+public enum CliStatus { Ok, Help, Version, UsageError }
+
+/// <summary>Result of <see cref="CliArgs.Parse"/>: a status plus the options when (and only when) Ok.</summary>
+public sealed record CliParse(CliStatus Status, CliOptions? Options);
+
 public sealed record CliOptions(
     string Path,
     OutputFormat Format,
@@ -19,34 +29,42 @@ public static class CliArgs
     // Default number of rows per console offender table (overridable via --top).
     private const int DefaultTopRows = 10;
 
-    public static CliOptions? Parse(string[] args)
+    public static CliParse Parse(string[] args)
     {
-        if (args.Length == 0) return null;
+        if (args.Length == 0) return new CliParse(CliStatus.UsageError, null); // no path -> usage error (exit 2)
 
         var b = new Builder();
         for (int i = 0; i < args.Length; i++)
-            if (!Consume(b, args, ref i)) return null; // help requested or a malformed flag
+        {
+            var status = Consume(b, args, ref i);
+            if (status != CliStatus.Ok) return new CliParse(status, null); // help/version/usage-error short-circuit
+        }
 
-        return b.Build();
+        var options = b.Build();
+        // A flags-only invocation with no path is a usage error (missing required argument -> exit 2).
+        return options is null ? new CliParse(CliStatus.UsageError, null) : new CliParse(CliStatus.Ok, options);
     }
 
     /// <summary>
     /// Applies the token at <paramref name="i"/> to the builder, advancing <paramref name="i"/> past a
-    /// consumed value. Returns false to abort parsing (help requested, or a flag is missing/invalid).
+    /// consumed value. Returns a non-<see cref="CliStatus.Ok"/> status to stop parsing: help/version was
+    /// requested, or a flag is unknown/missing-value/invalid (a usage error).
     /// </summary>
-    private static bool Consume(Builder b, string[] args, ref int i)
+    private static CliStatus Consume(Builder b, string[] args, ref int i)
     {
         switch (args[i])
         {
             case "--no-semantic":
                 b.NoSemantic = true;
-                return true;
+                return CliStatus.Ok;
             case "--no-dedup":
                 b.NoDedup = true;
-                return true;
+                return CliStatus.Ok;
             case "-h":
             case "--help":
-                return false;
+                return CliStatus.Help;
+            case "--version":
+                return CliStatus.Version;
             default:
                 // Flags that take a value consume the next token; everything else is the path.
                 if (!ValuedOptions.Contains(args[i]))
@@ -57,13 +75,19 @@ public static class CliArgs
                     if (args[i].StartsWith('-'))
                     {
                         Console.Error.WriteLine($"unknown option: '{args[i]}'");
-                        return false;
+                        return CliStatus.UsageError;
                     }
                     b.Path ??= args[i];
-                    return true;
+                    return CliStatus.Ok;
                 }
-                if (++i >= args.Length) return false;
-                return ApplyValued(b, args[i - 1], args[i]);
+                if (++i >= args.Length)
+                {
+                    Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
+                    return CliStatus.UsageError;
+                }
+                if (ApplyValued(b, args[i - 1], args[i])) return CliStatus.Ok;
+                Console.Error.WriteLine($"invalid value for '{args[i - 1]}': '{args[i]}'");
+                return CliStatus.UsageError;
         }
     }
 
@@ -133,25 +157,32 @@ public static class CliArgs
         return true;
     }
 
-    public static void PrintUsage()
+    /// <summary>
+    /// Writes the usage text. Defaults to stdout (for <c>--help</c>); error paths pass
+    /// <see cref="Console.Error"/> so the usage goes to stderr alongside the diagnostic.
+    /// </summary>
+    public static void PrintUsage(TextWriter? writer = null)
     {
-        Console.WriteLine("codemetrics <path> [--format console|json] [--json <file>] [--top N]");
-        Console.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
-        Console.WriteLine("           [--fail-on <metric>=<value>]");
-        Console.WriteLine();
-        Console.WriteLine("  <path>          directory or .cs file to analyze");
-        Console.WriteLine("  --format        console (default) or json to stdout");
-        Console.WriteLine("  --json <file>   also write full results as json to <file>");
-        Console.WriteLine("  --top N         rows per console table (default 10)");
-        Console.WriteLine("  --no-semantic   skip type/namespace metrics; syntactic only, constant memory,");
-        Console.WriteLine("                  no compilation (for very large repositories)");
-        Console.WriteLine($"  --max-degree N  parallelism (default {Environment.ProcessorCount}, this machine)");
-        Console.WriteLine("  --no-dedup      do not collapse byte-identical files (dedup is on by default)");
-        Console.WriteLine("  --exclude <g>   skip paths matching glob (repeatable; substring if no wildcard)");
-        Console.WriteLine("  --fail-on <m>=<v>  exit non-zero if any finding breaches; repeatable.");
-        Console.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
-        Console.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
-        Console.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
-        Console.WriteLine("                  --fail-on/--exclude override/extend it.");
+        var w = writer ?? Console.Out;
+        w.WriteLine("codemetrics <path> [--format console|json] [--json <file>] [--top N]");
+        w.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
+        w.WriteLine("           [--fail-on <metric>=<value>] [--config <file>] [--help] [--version]");
+        w.WriteLine();
+        w.WriteLine("  <path>          directory or .cs file to analyze");
+        w.WriteLine("  --format        console (default) or json to stdout");
+        w.WriteLine("  --json <file>   also write full results as json to <file>");
+        w.WriteLine("  --top N         rows per console table (default 10)");
+        w.WriteLine("  --no-semantic   skip type/namespace metrics; syntactic only, constant memory,");
+        w.WriteLine("                  no compilation (for very large repositories)");
+        w.WriteLine($"  --max-degree N  parallelism (default {Environment.ProcessorCount}, this machine)");
+        w.WriteLine("  --no-dedup      do not collapse byte-identical files (dedup is on by default)");
+        w.WriteLine("  --exclude <g>   skip paths matching glob (repeatable; substring if no wildcard)");
+        w.WriteLine("  --fail-on <m>=<v>  exit 1 if any finding breaches; repeatable.");
+        w.WriteLine("                  m: cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
+        w.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
+        w.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
+        w.WriteLine("                  --fail-on/--exclude override/extend it.");
+        w.WriteLine("  --help          print this usage and exit 0");
+        w.WriteLine("  --version       print the tool version and exit 0");
     }
 }

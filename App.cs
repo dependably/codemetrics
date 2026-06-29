@@ -1,30 +1,65 @@
+using System.Reflection;
 using System.Text.Json;
 
 namespace CodeMetrics;
 
 /// <summary>
 /// The command-line entry point, factored out of the top-level <c>Program.cs</c> so it can be driven
-/// from tests. Returns the process exit code: 0 success, 1 usage/path/config error, 2 a breached
-/// <c>--fail-on</c> gate.
+/// from tests. Returns the process exit code per the suite-wide convention:
+/// <list type="bullet">
+///   <item><description><c>0</c> — ran OK, nothing actionable (clean), or <c>--help</c>/<c>--version</c>.</description></item>
+///   <item><description><c>1</c> — ran OK but a <c>--fail-on</c> gate was breached (the CI/hook BLOCK signal).</description></item>
+///   <item><description><c>2</c> — usage error (bad flag/arg) or operational error (bad path, bad config, unexpected exception).</description></item>
+/// </list>
 /// </summary>
 public static class App
 {
-    /// <summary>Process exit code when a <c>--fail-on</c> threshold is breached (the CI gate).</summary>
-    private const int GateBreachExitCode = 2;
+    /// <summary>Exit code when a <c>--fail-on</c> threshold is breached: findings/BLOCK signal (suite convention).</summary>
+    private const int GateBreachExitCode = 1;
+
+    /// <summary>Exit code for a usage error (bad flag or argument).</summary>
+    private const int UsageErrorExitCode = 2;
+
+    /// <summary>Exit code for an operational error (bad input path, bad config, or an unexpected exception).</summary>
+    private const int OperationalErrorExitCode = 2;
 
     public static int Run(string[] args)
     {
-        var options = CliArgs.Parse(args);
-        if (options is null)
+        // Top-level guard: an unexpected failure becomes a clear one-line stderr message and exit 2,
+        // not an uncontrolled crash (~134) with a stack trace dumped at the user.
+        try
         {
-            CliArgs.PrintUsage();
-            return 1;
+            return RunCore(args);
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {ex.Message}");
+            return OperationalErrorExitCode;
+        }
+    }
+
+    private static int RunCore(string[] args)
+    {
+        var parse = CliArgs.Parse(args);
+        switch (parse.Status)
+        {
+            case CliStatus.Help:
+                CliArgs.PrintUsage();                // help is requested output -> stdout, exit 0
+                return 0;
+            case CliStatus.Version:
+                Console.WriteLine($"codemetrics {ToolVersion()}");
+                return 0;
+            case CliStatus.UsageError:
+                CliArgs.PrintUsage(Console.Error);   // usage error -> usage to stderr, exit 2
+                return UsageErrorExitCode;
+        }
+
+        var options = parse.Options!;
 
         if (!Directory.Exists(options.Path) && !File.Exists(options.Path))
         {
             Console.Error.WriteLine($"path not found: {options.Path}");
-            return 1;
+            return OperationalErrorExitCode; // bad input path is an operational error
         }
 
         // Shared .dependably-check config, discovered from the analysis target up to the repo root.
@@ -37,7 +72,7 @@ public static class App
         catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
         {
             Console.Error.WriteLine($"config error: {ex.Message}");
-            return 1;
+            return OperationalErrorExitCode; // bad/missing config is an operational error
         }
 
         var report = RunAnalysis(options);
@@ -45,7 +80,7 @@ public static class App
         if (options.Format == OutputFormat.Console)
             ConsoleReporter.Write(report, options.Top);
 
-        // CI gate: non-zero exit when --fail-on thresholds are breached.
+        // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached.
         if (options.FailOn.Count > 0 && report.Meta.GateBreaches > 0)
         {
             Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
@@ -53,6 +88,22 @@ public static class App
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The tool version, read from the assembly's informational version (the NuGet package version,
+    /// stamped at build) with any build/SCM metadata suffix (after '+') trimmed.
+    /// </summary>
+    internal static string ToolVersion()
+    {
+        var asm = typeof(App).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return plus >= 0 ? info[..plus] : info;
+        }
+        return asm.GetName().Version?.ToString() ?? "unknown";
     }
 
     private static CliOptions ApplyConfig(CliOptions options)
