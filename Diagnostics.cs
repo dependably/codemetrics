@@ -109,6 +109,18 @@ public static class Diagnostics
         var loc = $"{System.IO.Path.GetFileName(m.File)}:{m.StartLine}";
         var subject = $"{m.Type}.{m.Name}";
 
+        // Flat dispatch table: a high cyclomatic count driven by a big switch / switch-expression,
+        // but low cognitive complexity (a switch scores cognitively as ~1) and shallow nesting. It
+        // reads as a lookup, not a control-flow maze. Divert it here so cyclomatic *alone* can't
+        // raise a HIGH "complex method" / "unmaintainable hotspot" false alarm — the cognitive
+        // metric already says it is easy to follow. (MI < 30 still notes it as merely large.)
+        if (Cyclomatic(m.Cyclomatic) >= Severity.High
+            && Cognitive(m.Cognitive) < Severity.Medium
+            && Nesting(m.MaxNesting) < Severity.Medium)
+            return new Diagnosis("dispatch-table", "Large dispatch table",
+                m.MaintainabilityIndex < 30 ? Severity.Medium : Severity.Low, subject, loc,
+                $"cyclomatic {m.Cyclomatic} but cognitive {m.Cognitive} — flat switch/branch table, not a control-flow hotspot");
+
         // Unmaintainable hotspot: complex *and* low maintainability — the genuinely risky case.
         if ((m.Cyclomatic >= 21 || m.Cognitive >= 25) && m.MaintainabilityIndex < 30)
             return new Diagnosis("complex-hotspot", "Unmaintainable hotspot",

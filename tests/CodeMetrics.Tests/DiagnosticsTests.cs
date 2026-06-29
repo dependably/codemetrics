@@ -44,9 +44,21 @@ public class DiagnosticsTests
     [Fact]
     public void ComplexHotspotMethod()
     {
-        var d = Diagnostics.ForMethod(Method(cyclomatic: 30, mi: 25));
+        // Genuinely hard *and* unmaintainable: high cognitive complexity, not just branch count.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 30, cognitive: 26, mi: 25));
         Assert.NotNull(d);
         Assert.Equal("complex-hotspot", d!.Kind);
+    }
+
+    [Fact]
+    public void FlatDispatchTableIsNotAHotspot()
+    {
+        // High cyclomatic but cognitively trivial (a big switch) and shallow — a dispatch table,
+        // not a complex method. Cyclomatic alone must not raise a HIGH false alarm.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 32, cognitive: 1, mi: 50));
+        Assert.NotNull(d);
+        Assert.Equal("dispatch-table", d!.Kind);
+        Assert.Equal(Severity.Low, d.Severity);
     }
 
     [Fact]
