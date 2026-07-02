@@ -375,7 +375,22 @@ public static class RepositoryAnalyzer
         data.Namespace = NamespaceOf(sym);
         data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
         data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
-        data.FieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
+        // Explicit instance/static fields...
+        int fieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
+        // ...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
+        // backing fields) but surface only as IsImplicitlyDeclared symbols the field count above filters
+        // out. A DI-injection primary ctor (`class Handler(IDep dep, ...)`) is exactly the stateful shape
+        // the god-class guard (issue #24) must NOT exclude as "stateless" — 5 real god classes in
+        // dependably-community (NpmTarballHandler, NuGetPublishHandler, PyPi*Handler/Fetcher) were dropped
+        // because they carry their injected deps as primary-ctor params rather than `private readonly`
+        // fields. Positional RECORDS are deliberately excluded: `record Foo(int A, int B)` exposes its
+        // primary-ctor params as PUBLIC properties (public API surface, not injected private state), and
+        // records aren't god-class candidates — so only class/struct primary ctors count as captured state.
+        if (node is ClassDeclarationSyntax or StructDeclarationSyntax && node.ParameterList is { } primaryCtor)
+            fieldCount += primaryCtor.Parameters.Count;
+        // Set-once across partials: a primary ctor can be declared on only one partial declaration, so the
+        // max-merge in TypeData.Merge adopts this from whichever partial carries it.
+        data.FieldCount = fieldCount;
 
         // Directly-declared interfaces only (sym.Interfaces, this type's own base list) — NOT the transitive
         // sym.AllInterfaces, which would fold in every base-interface a listed interface extends and every

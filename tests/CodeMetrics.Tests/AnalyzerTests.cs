@@ -611,6 +611,109 @@ public class AnalyzerTests
         return sb.ToString();
     }
 
+    // ---- Issue #24 regression: FieldCount must count C# 12 primary-constructor parameters as instance
+    // state. #24 added a `FieldCount >= 1` guard to the god-class rule to exclude stateless static classes,
+    // but FieldCount counted only explicit IFieldSymbol members — a DI-injection primary ctor
+    // (`class Handler(IDep dep, ...)`) captures its deps as synthesized fields that read as FieldCount 0,
+    // so 5 real god classes in dependably-community (NpmTarballHandler et al.) were wrongly dropped. ----
+    [Fact]
+    public void FieldCountCountsPrimaryConstructorParameters() // issue #24 regression
+    {
+        const string src = """
+            namespace N;
+            public interface IA { }
+            public interface IB { }
+            // DI-injection primary ctor: two injected deps captured as instance state.
+            public class Handler(IA a, IB b)
+            {
+                public void Use() { var _ = a; var __ = b; }
+            }
+            // Primary ctor PLUS an explicit field: both count additively (2 params + 1 field = 3).
+            public class Mixed(IA a, IB b)
+            {
+                private int _f;
+                public int Use() { _f++; var _ = a; var __ = b; return _f; }
+            }
+            // Genuine stateless utility: static class, only static members, no primary ctor -> 0.
+            public static class Utility
+            {
+                public static int Add(int x, int y) => x + y;
+            }
+            // Positional record: primary-ctor params are PUBLIC properties (public API), not injected
+            // private state, and records are not god-class candidates -> deliberately NOT counted.
+            public record Point(int X, int Y);
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        // Pre-fix code counted explicit IFieldSymbol members only -> Handler was 0. Fixed: 2 injected deps.
+        Assert.Equal(2, TypeNamed(r, "Handler").FieldCount);
+        Assert.Equal(3, TypeNamed(r, "Mixed").FieldCount);   // 1 primary-ctor param + 1 explicit field
+        Assert.Equal(0, TypeNamed(r, "Utility").FieldCount); // stateless static utility stays 0
+        Assert.Equal(0, TypeNamed(r, "Point").FieldCount);   // positional record params excluded by design
+    }
+
+    // Builds a NpmTarballHandler-shape type over `2*methods` injected in-repo interfaces. Each method
+    // touches TWO distinct deps (so in-repo coupling reaches 2*methods) with two branches (cyclomatic 3 ->
+    // WMC = 3*methods) and shares no state with any other method (so LCOM4 = methods). `useStaticClass`
+    // renders the SAME coupling/cohesion/size shape as a stateless static utility (no primary ctor, no
+    // fields, static members) — the genuinely-excluded shape (ServiceCollectionExtensions).
+    private static string GodClassShape(string name, int methods, bool useStaticClass)
+    {
+        int deps = methods * 2;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        for (var i = 0; i < deps; i++)
+            sb.AppendLine($"public interface I{i} {{ int Do(int a); }}");
+        if (useStaticClass)
+        {
+            sb.AppendLine($"public static class {name}");
+            sb.AppendLine("{");
+            for (var m = 0; m < methods; m++)
+                // Static: two distinct in-repo deps referenced via parameter types (count toward coupling).
+                sb.AppendLine($"  public static int M{m}(I{m} da, I{m + methods} db, int a) {{ if (a > 0) a++; if (a > 1) a--; return da.Do(a) + db.Do(a); }}");
+        }
+        else
+        {
+            var ps = string.Join(", ", Enumerable.Range(0, deps).Select(i => $"I{i} d{i}"));
+            sb.AppendLine($"public sealed class {name}({ps})");
+            sb.AppendLine("{");
+            for (var m = 0; m < methods; m++)
+                // Instance methods each touch TWO different injected deps and share no member -> disjoint LCOM4.
+                sb.AppendLine($"  public int M{m}(int a) {{ if (a > 0) a++; if (a > 1) a--; return d{m}.Do(a) + d{m + methods}.Do(a); }}");
+        }
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void GodClassFlaggedForPrimaryConstructorHandlerEndToEnd() // issue #24 regression
+    {
+        // NpmTarballHandler shape: primary-ctor DI (16 injected deps -> coupling >= 15), 10 disjoint
+        // two-branch methods (MethodCount 10 >= 8, WMC 30 >= 20, LCOM4 10 >= 3). On the PRE-FIX code this
+        // read FieldCount 0 and the #24 guard wrongly excluded it; now it is flagged god-class again.
+        var handler = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["h.cs"] = GodClassShape("NpmTarballHandler", methods: 10, useStaticClass: false),
+        });
+        var h = TypeNamed(handler, "NpmTarballHandler");
+        Assert.True(h.FieldCount >= 1, $"precondition: primary-ctor deps count as state, was {h.FieldCount}");
+        Assert.True(h.InRepoCoupling >= 15, $"precondition: coupling, was {h.InRepoCoupling}");
+        Assert.True(h.Lcom4 >= 3, $"precondition: LCOM4, was {h.Lcom4}");
+        Assert.True(h.MethodCount >= 8, $"precondition: methods, was {h.MethodCount}");
+        Assert.True(h.WeightedMethods >= 20, $"precondition: WMC, was {h.WeightedMethods}");
+        Assert.Contains(handler.Diagnoses, d => d.Kind == "god-class" && d.Subject == "NpmTarballHandler");
+
+        // Same coupling/cohesion/size shape but a genuine stateless static utility (FieldCount 0) is NOT
+        // a god class — LCOM4/coupling are meaningless for stateless code (ServiceCollectionExtensions).
+        var util = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["u.cs"] = GodClassShape("ServiceCollectionExtensions", methods: 10, useStaticClass: true),
+        });
+        var u = TypeNamed(util, "ServiceCollectionExtensions");
+        Assert.Equal(0, u.FieldCount);
+        Assert.True(u.InRepoCoupling >= 15, $"precondition: coupling, was {u.InRepoCoupling}");
+        Assert.DoesNotContain(util.Diagnoses, d => d.Kind == "god-class" && d.Subject == "ServiceCollectionExtensions");
+    }
+
     [Fact]
     public void LowCohesionExemptsManyInterfaceAdapterEndToEnd() // issue #25
     {
