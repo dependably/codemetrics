@@ -70,14 +70,36 @@ public static class Diagnostics
         => Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex), Nesting(m.MaxNesting));
 
     /// <summary>
+    /// Severity implied by a method's raw parameter count alone. Returns <see cref="Severity.Medium"/>
+    /// for 10+ parameters, <see cref="Severity.Low"/> for 7–9, and <see cref="Severity.None"/> below
+    /// that. This is the single authoritative source for the long-parameter-list thresholds; callers
+    /// in <see cref="ShouldFlag"/>, <see cref="ForMethod"/>, and
+    /// <c>RepositoryAnalyzer.FlaggedBand</c> all delegate here so the ≥7 / ≥10 edges cannot drift.
+    /// </summary>
+    public static Severity ParameterBand(int parameters) => parameters switch
+    {
+        >= 10 => Severity.Medium,
+        >= 7  => Severity.Low,
+        _     => Severity.None,
+    };
+
+    /// <summary>
     /// Cheap admission pre-screen mirroring <see cref="ForMethod"/>'s gate: a method is worth running
     /// the full rules engine on if any per-metric band reaches Medium, OR if it has a long parameter
     /// list. The parameter count is *not* one of <see cref="MethodSeverity"/>'s dimensions, so a
     /// clean-metric method with many parameters would otherwise never be flagged and its
-    /// <c>long-parameter-list</c> diagnosis would never be emitted. Keep this in sync with ForMethod.
+    /// <c>long-parameter-list</c> diagnosis would never be emitted.
+    /// Parameter thresholds are owned by <see cref="ParameterBand"/>; update there, not here.
+    /// Test-context methods are rejected up front: <see cref="ForMethod"/> already returns null for
+    /// them (test classes legitimately have high complexity), so admitting them would only let complex
+    /// test methods occupy slots in the bounded flagged heap and evict a real production finding before
+    /// it is diagnosed. Gating here is diagnosis-preserving — every method excluded here would have
+    /// yielded no diagnosis anyway — while it frees the pool for production offenders.
+    /// <c>m.File</c> is repo-relative, matching what <see cref="IsTestContext"/> expects.
     /// </summary>
     public static bool ShouldFlag(MethodMetric m)
-        => MethodSeverity(m) >= Severity.Medium || m.Parameters >= 7;
+        => !IsTestContext(m.File, m.Namespace, m.Type)
+           && (MethodSeverity(m) >= Severity.Medium || ParameterBand(m.Parameters) >= Severity.Low);
 
     public static Severity Max(params Severity[] severities)
     {
@@ -166,7 +188,7 @@ public static class Diagnostics
 
         if (m.Parameters >= 7)
             return new Diagnosis("long-parameter-list", "Long parameter list",
-                m.Parameters >= 10 ? Severity.Medium : Severity.Low, subject, loc,
+                ParameterBand(m.Parameters), subject, loc,
                 $"{m.Parameters} parameters — consider a parameter object");
 
         return null;

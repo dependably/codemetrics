@@ -223,6 +223,54 @@ public class AnalyzerTests
         Assert.DoesNotContain(r.Types, t => t.Name == "Gen");
     }
 
+    // ---- Issue #21: complex TEST-context methods must not occupy slots in the bounded max(50,top)
+    // flagged heap. ForMethod returns null for test code, so an admitted test method yields no
+    // diagnosis but can still evict a real production finding before BuildDiagnoses runs. ShouldFlag
+    // now gates on !IsTestContext, so a repo whose worst-50 candidates are all test code still
+    // surfaces the lone production offender. ----
+
+    // A tests/-pathed *Tests class holding `count` genuinely complex methods (cyclomatic ~31 each,
+    // High band) — every one is test-context, so ForMethod would return null for all of them. Under
+    // the OLD ShouldFlag they still flood (and dominate) the 50-slot flagged heap.
+    private static string ComplexTestFlood(int count)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace App;");
+        sb.AppendLine("public class FloodTests {");
+        for (var i = 0; i < count; i++)
+        {
+            sb.AppendLine($"  public int Classify{i}(int n) {{");
+            for (var j = 0; j < 30; j++)
+                sb.AppendLine($"    if (n == {j}) return {j};");
+            sb.AppendLine("    return -1;");
+            sb.AppendLine("  }");
+        }
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void TestMethodFloodDoesNotEvictProductionFinding() // issue #21
+    {
+        // 80 complex test methods (> max(50, top=50)) each admitted at High band under the OLD
+        // ShouldFlag, plus one clean PRODUCTION method whose only smell is 8 parameters — it is
+        // admitted only at Low band (ParameterBand), so it sorts smallest and is the first evicted.
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["tests/FloodTests.cs"] = ComplexTestFlood(80),
+            ["src/Api.cs"] = "namespace App; public class Api { " +
+                "public void Configure(int a, int b, int c, int d, int e, int f, int g, int h) { } }",
+        });
+
+        // The production long-parameter-list finding must survive. OLD behavior: the 80 High-band test
+        // methods filled the 50-slot heap and evicted the Low-band production method before diagnosis,
+        // leaving it absent (and the test methods themselves produce zero diagnoses via ForMethod).
+        Assert.Contains(r.Diagnoses,
+            d => d.Kind == "long-parameter-list" && d.Subject.Contains("Api.Configure"));
+        // And no test-context method leaks a diagnosis (they never had one; now they never take a slot).
+        Assert.DoesNotContain(r.Diagnoses, d => d.Subject.Contains("FloodTests"));
+    }
+
     // ---- Issue #13: LCOM4 must union method→method edges that run through a GENERIC private helper.
     // First() and Second() share no field; their only connection is the generic Helper<T>. A call to
     // Helper(a) surfaces as the *constructed* Helper<int>, which the OLD code recorded verbatim while the

@@ -15,7 +15,9 @@ public class ComplexityTests
     // statement's `default:` (which is not counted), so it is skipped: 1 (base) + 2 real arms = 3.
     // This makes the switch-expression and switch-statement goldens above consistent (both 3).
     [InlineData("int M(int x) => x switch { 1 => 1, 2 => 2, _ => 0 };", 3)]
-    // ?? / ??= / ?. are intentionally NOT cyclomatic decision points (McCabe / VS parity): still 1.
+    // ?? / ??= / ?. are intentionally NOT cyclomatic decision points — our deliberate decision that
+    // null-guard operators are not McCabe decision points (VS's IL-based counter actually DOES treat
+    // ?? as a branch, so there is no VS authority for this exclusion): still 1.
     [InlineData("int M(int? a, int? b, int c) => a ?? b ?? c;", 1)]
     [InlineData("int M(string? s) => s?.Length ?? 0;", 1)]
     public void Cyclomatic(string member, int expected)
@@ -61,6 +63,33 @@ public class ComplexityTests
     // #19a: parenthesized same-operator run counts once. if: 1; one && run: 1 => 2.
     // (Before the paren-unwrap fix the inner `(b && c)` counted as a separate run -> 3.)
     [InlineData("void M(bool a, bool b, bool c) { if (a && (b && c)) { } }", 2)]
+    // #22 item 1 (goto → 1 + nesting, matching sonar's IncreaseComplexityByNestingPlusOne).
+    // Flat goto at method level: 1 + 0 = 1.
+    [InlineData("void M() { goto End; End: return; }", 1)]
+    // goto nested inside an `if` body. if: 1 + 0 = 1; goto at nesting 1: 1 + 1 = 2 => 3.
+    // (Was 2 under the old flat `goto` +1: 1 + 1.)
+    [InlineData("void M(bool a) { if (a) { goto End; } End: return; }", 3)]
+    // #22 item 2 (binary-pattern runs — one increment per maximal same-kind and/or run, like &&/||).
+    // `1 or 2 or 3` = (1 or 2) or 3: one or-run => +1. No if/loop, so total 1. (Was 0: patterns unscored.)
+    [InlineData("bool M(int x) => x is 1 or 2 or 3;", 1)]
+    // `>0 and <10`: one and-run => 1.
+    [InlineData("bool M(int x) => x is > 0 and < 10;", 1)]
+    // mixed `1 or 2 and 3` = 1 or (2 and 3) (and binds tighter): one or-run + one and-run => 2.
+    [InlineData("bool M(int x) => x is 1 or 2 and 3;", 2)]
+    // parenthesized continuation of the same kind is still one run: `1 or (2 or 3)` => 1.
+    [InlineData("bool M(int x) => x is 1 or (2 or 3);", 1)]
+    // #22 item 3a (anonymous methods do NOT raise nesting; lambdas do — sonar parity).
+    // Lambda: body `if` scored inside the lambda's raised scope, nesting 1: 1 + 1 = 2.
+    [InlineData("void M() { System.Action<bool> f = a => { if (a) { } }; }", 2)]
+    // delegate{} anonymous method: sonar has no override, so no nesting raise; the `if` is scored at
+    // the method's nesting 0: 1 + 0 = 1. (Was 2 when anon methods were grouped with lambdas.)
+    [InlineData("void M() { System.Action<bool> f = delegate (bool a) { if (a) { } }; }", 1)]
+    // #22 item 4 (walk arm.Pattern / case value so a constant-expression ternary in a pattern/label is
+    // scored — sonar visits the whole arm/label at nesting + 1). switch-expr: 1 + 0 = 1; ternary in the
+    // constant pattern `(true ? 1 : 2)` at nesting 1: 1 + 1 = 2 => 3. (Was 1: arm.Pattern unwalked.)
+    [InlineData("int M(int x) => x switch { (true ? 1 : 2) => 10, _ => 0 };", 3)]
+    // switch-statement label value ternary, same reasoning: switch 1 + ternary at nesting 1 (2) => 3.
+    [InlineData("int M(int x) { switch (x) { case (true ? 1 : 2): return 1; default: return 0; } }", 3)]
     public void Cognitive(string member, int expected)
         => Assert.Equal(expected, TestSupport.Compute(member).Cognitive);
 

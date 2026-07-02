@@ -67,6 +67,22 @@ public static class Complexity
                     if (logicalParent is not BinaryExpressionSyntax p || p.Kind() != b.Kind())
                         logicalSequences++;
                     break;
+                // #22: cognitive — one increment per run of same-kind `and`/`or` pattern combinators
+                // (`x is 1 or 2 or 3` = +1; `x is >0 and <10` = +1; mixed `x is 1 or 2 and 3` = 2),
+                // mirroring the `&&`/`||` run logic above and sonar-dotnet's BinaryPatternSyntax
+                // handling (IncreaseComplexityByOne once per maximal run). These are pattern
+                // combinators, not cyclomatic decision points, so they add to cognitive only (no
+                // cyclomatic++). Unwrap parenthesized-pattern continuations before the same-kind
+                // parent check so `x is 1 or (2 or 3)` stays one run.
+                case BinaryPatternSyntax bp
+                    when bp.IsKind(SyntaxKind.AndPattern)
+                      || bp.IsKind(SyntaxKind.OrPattern):
+                    var patternParent = bp.Parent;
+                    while (patternParent is ParenthesizedPatternSyntax pp)
+                        patternParent = pp.Parent;
+                    if (patternParent is not BinaryPatternSyntax pbp || pbp.Kind() != bp.Kind())
+                        logicalSequences++;
+                    break;
             }
         }
 
@@ -162,9 +178,21 @@ public static class Complexity
                     {
                         // `case ... when <expr>:` guards live in the nested scope too (sonar visits
                         // the whole switch at nesting + 1) — walk each label's `when` condition.
+                        // #22: also walk the label's pattern / constant value so control flow hiding
+                        // in a constant-expression ternary (`case (true ? 1 : 2):`) is scored, matching
+                        // sonar's base.VisitSwitchStatement which visits the whole label subtree. A
+                        // normal pattern/constant holds no control flow, so this is a no-op there.
                         foreach (var label in section.Labels)
-                            if (label is CasePatternSwitchLabelSyntax cpl)
-                                WalkHeader(cpl.WhenClause?.Condition, nesting + 1);
+                            switch (label)
+                            {
+                                case CasePatternSwitchLabelSyntax cpl:
+                                    WalkHeader(cpl.Pattern, nesting + 1);
+                                    WalkHeader(cpl.WhenClause?.Condition, nesting + 1);
+                                    break;
+                                case CaseSwitchLabelSyntax csl:
+                                    WalkHeader(csl.Value, nesting + 1);
+                                    break;
+                            }
                         foreach (var stmt in section.Statements)
                             Walk(stmt, nesting + 1);
                     }
@@ -174,6 +202,10 @@ public static class Complexity
                     WalkHeader(swe.GoverningExpression, nesting + 1);
                     foreach (var arm in swe.Arms)
                     {
+                        // #22: walk arm.Pattern too (sonar visits the whole arm at nesting + 1), so a
+                        // constant-expression ternary inside a pattern is scored. No-op for ordinary
+                        // patterns, which hold no control flow.
+                        WalkHeader(arm.Pattern, nesting + 1);
                         WalkHeader(arm.WhenClause?.Condition, nesting + 1);
                         Walk(arm.Expression, nesting + 1);
                     }
@@ -190,12 +222,39 @@ public static class Complexity
                     Walk(cond.WhenFalse, nesting + 1);
                     return;
                 case GotoStatementSyntax:
-                    Complexity += 1;
+                    // #22: match sonar-dotnet (VisitGotoStatement → IncreaseComplexityByNestingPlusOne).
+                    // A goto in a nested scope costs 1 + nesting, like every other structural jump
+                    // (was a flat +1). We don't walk the goto's children (sonar's base.Visit would):
+                    // a goto's only sub-expression is a `goto case <const>` value, and control flow
+                    // there is the same pathological constant-ternary edge covered for patterns/labels.
+                    Complexity += 1 + nesting;
                     return;
                 case SimpleLambdaExpressionSyntax:
                 case ParenthesizedLambdaExpressionSyntax:
+                    // #22: sonar-dotnet raises nesting only for simple/parenthesized lambdas
+                    // (VisitSimpleLambdaExpression / VisitParenthesizedLambdaExpression → VisitWithNesting).
+                    WalkChildren(node, nesting + 1);
+                    return;
                 case AnonymousMethodExpressionSyntax:
+                    // #22: sonar-dotnet has NO override for `delegate { }` anonymous methods, so
+                    // (unlike lambdas) they do NOT raise nesting — the body is scored at the current
+                    // level. Previously grouped with lambdas here, which over-nested delegate bodies.
+                    WalkChildren(node, nesting);
+                    return;
                 case LocalFunctionStatementSyntax:
+                    // #22 DOCUMENTED DIVERGENCE (static local functions): sonar-dotnet excludes a
+                    // `static` local function from the ENCLOSING method's cognitive score
+                    // (VisitLocalFunction(visitStaticLocalFunctions: false) skips its subtree), counting
+                    // it only when the local function is measured as its own member. We include it.
+                    // Matching sonar would mean excluding a static local function from COGNITIVE only,
+                    // while the flat cyclomatic pass — which shares its traversal with the flat
+                    // `&&`/`||`/pattern run pass that feeds this cognitive number — must keep counting
+                    // it. A cognitive-only exclusion would therefore require threading "inside a static
+                    // local function" ancestor state through that separate flat pass: disproportionate
+                    // for a pure attribution edge. Nothing is lost — the static local function is still
+                    // fully measured as its own separately-enumerated member (see CLAUDE.md), so its
+                    // complexity is merely attributed to itself rather than to its parent. Non-static
+                    // local functions match sonar exactly (nesting + 1).
                     WalkChildren(node, nesting + 1);
                     return;
                 default:

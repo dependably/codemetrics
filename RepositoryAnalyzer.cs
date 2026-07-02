@@ -888,20 +888,13 @@ public static class RepositoryAnalyzer
         // The severity component of the retention key must mirror the *flagging power* of
         // Diagnostics.ShouldFlag / Diagnostics.ForMethod, not just Diagnostics.MethodSeverity —
         // otherwise a clean-metric but param-heavy method (which ShouldFlag admits via
-        // `m.Parameters >= 7`, and for which ForMethod yields a `long-parameter-list` diagnosis)
+        // `ParameterBand >= Low`, and for which ForMethod yields a `long-parameter-list` diagnosis)
         // scores band None here and is evicted before BuildDiagnoses in any repo with >= max(50,top)
         // Medium+ methods, silently dropping its finding. Fold in the parameter-implied band so the
-        // method is retained at the band it will actually be diagnosed at. Parameter thresholds and
-        // the >=10/>=7 split MUST stay in lockstep with Diagnostics.ShouldFlag and ForMethod's
-        // long-parameter-list branch (Diagnostics.cs) — keep these in sync so they can't drift.
+        // method is retained at the band it will actually be diagnosed at. Parameter thresholds are
+        // owned by Diagnostics.ParameterBand — update there and all callers stay in sync automatically.
         private static Severity FlaggedBand(MethodMetric m)
-        {
-            var paramBand = m.Parameters >= 10 ? Severity.Medium
-                : m.Parameters >= 7 ? Severity.Low
-                : Severity.None;
-            var metricBand = Diagnostics.MethodSeverity(m);
-            return metricBand >= paramBand ? metricBand : paramBand;
-        }
+            => Diagnostics.Max(Diagnostics.MethodSeverity(m), Diagnostics.ParameterBand(m.Parameters));
 
         public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
         {
