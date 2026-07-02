@@ -57,31 +57,17 @@ public static class Complexity
                     when b.IsKind(SyntaxKind.LogicalAndExpression)
                       || b.IsKind(SyntaxKind.LogicalOrExpression):
                     cyclomatic++;
-                    // Cognitive: one increment per run of same-kind && / || operators.
-                    // SonarSource parity: unwrap parenthesized continuations before the same-kind
-                    // check, so `a && (b && c)` is one run (not two) — the inner `&&`'s syntactic
-                    // parent is a ParenthesizedExpression, but semantically it continues the run.
-                    var logicalParent = b.Parent;
-                    while (logicalParent is ParenthesizedExpressionSyntax paren)
-                        logicalParent = paren.Parent;
-                    if (logicalParent is not BinaryExpressionSyntax p || p.Kind() != b.Kind())
-                        logicalSequences++;
+                    // Cognitive: one increment per run of same-kind && / || operators (see StartsLogicalRun).
+                    if (StartsLogicalRun(b)) logicalSequences++;
                     break;
-                // #22: cognitive — one increment per run of same-kind `and`/`or` pattern combinators
-                // (`x is 1 or 2 or 3` = +1; `x is >0 and <10` = +1; mixed `x is 1 or 2 and 3` = 2),
-                // mirroring the `&&`/`||` run logic above and sonar-dotnet's BinaryPatternSyntax
-                // handling (IncreaseComplexityByOne once per maximal run). These are pattern
+                // #22: cognitive — one increment per run of same-kind `and`/`or` pattern combinators,
+                // mirroring the `&&`/`||` run logic above (see StartsPatternRun). These are pattern
                 // combinators, not cyclomatic decision points, so they add to cognitive only (no
-                // cyclomatic++). Unwrap parenthesized-pattern continuations before the same-kind
-                // parent check so `x is 1 or (2 or 3)` stays one run.
+                // cyclomatic++).
                 case BinaryPatternSyntax bp
                     when bp.IsKind(SyntaxKind.AndPattern)
                       || bp.IsKind(SyntaxKind.OrPattern):
-                    var patternParent = bp.Parent;
-                    while (patternParent is ParenthesizedPatternSyntax pp)
-                        patternParent = pp.Parent;
-                    if (patternParent is not BinaryPatternSyntax pbp || pbp.Kind() != bp.Kind())
-                        logicalSequences++;
+                    if (StartsPatternRun(bp)) logicalSequences++;
                     break;
             }
         }
@@ -91,6 +77,31 @@ public static class Complexity
         int cognitive = walker.Complexity + logicalSequences;
 
         return new BodyMetrics(cyclomatic, cognitive, Halstead.Volume(body), walker.MaxNesting);
+    }
+
+    // True when this && / || operator begins a fresh run of same-kind operators, so it scores one
+    // cognitive increment for the run. SonarSource parity: parenthesized continuations are unwrapped
+    // before the same-kind check, so a parenthesised same-operator continuation stays one run (not two)
+    // — the inner operator's syntactic parent is a ParenthesizedExpression, but it continues the run.
+    private static bool StartsLogicalRun(BinaryExpressionSyntax b)
+    {
+        var parent = b.Parent;
+        while (parent is ParenthesizedExpressionSyntax paren)
+            parent = paren.Parent;
+        return parent is not BinaryExpressionSyntax p || p.Kind() != b.Kind();
+    }
+
+    // #22: True when this `and`/`or` pattern combinator begins a fresh run of same-kind combinators,
+    // mirroring StartsLogicalRun and sonar-dotnet's BinaryPatternSyntax handling (IncreaseComplexityByOne
+    // once per maximal run). A run such as `x is 1 or 2 or 3` scores +1; a mixed `x is 1 or 2 and 3`
+    // scores 2. Parenthesized-pattern continuations are unwrapped before the same-kind parent check so a
+    // parenthesised same-combinator continuation stays one run.
+    private static bool StartsPatternRun(BinaryPatternSyntax bp)
+    {
+        var parent = bp.Parent;
+        while (parent is ParenthesizedPatternSyntax pp)
+            parent = pp.Parent;
+        return parent is not BinaryPatternSyntax pbp || pbp.Kind() != bp.Kind();
     }
 
     public static int Cyclomatic(SyntaxNode? body) => Compute(body).Cyclomatic;
@@ -141,15 +152,7 @@ public static class Complexity
                     ProcessIf(ifs, nesting, false);
                     return;
                 case ForStatementSyntax f:
-                    Complexity += 1 + nesting;
-                    // The whole for-header lives inside the nested scope (sonar visits the entire
-                    // ForStatement at nesting + 1): declaration, initializers, condition, AND
-                    // incrementors — so a ternary/lambda in an incrementor is scored and nested.
-                    WalkHeader(f.Declaration, nesting + 1);
-                    foreach (var init in f.Initializers) WalkHeader(init, nesting + 1);
-                    WalkHeader(f.Condition, nesting + 1);
-                    foreach (var inc in f.Incrementors) WalkHeader(inc, nesting + 1);
-                    Walk(f.Statement, nesting + 1);
+                    WalkFor(f, nesting);
                     return;
                 case ForEachStatementSyntax fe:
                     Complexity += 1 + nesting;
@@ -172,43 +175,10 @@ public static class Complexity
                     Walk(d.Statement, nesting + 1);
                     return;
                 case SwitchStatementSyntax sw:
-                    Complexity += 1 + nesting;
-                    WalkHeader(sw.Expression, nesting + 1);
-                    foreach (var section in sw.Sections)
-                    {
-                        // `case ... when <expr>:` guards live in the nested scope too (sonar visits
-                        // the whole switch at nesting + 1) — walk each label's `when` condition.
-                        // #22: also walk the label's pattern / constant value so control flow hiding
-                        // in a constant-expression ternary (`case (true ? 1 : 2):`) is scored, matching
-                        // sonar's base.VisitSwitchStatement which visits the whole label subtree. A
-                        // normal pattern/constant holds no control flow, so this is a no-op there.
-                        foreach (var label in section.Labels)
-                            switch (label)
-                            {
-                                case CasePatternSwitchLabelSyntax cpl:
-                                    WalkHeader(cpl.Pattern, nesting + 1);
-                                    WalkHeader(cpl.WhenClause?.Condition, nesting + 1);
-                                    break;
-                                case CaseSwitchLabelSyntax csl:
-                                    WalkHeader(csl.Value, nesting + 1);
-                                    break;
-                            }
-                        foreach (var stmt in section.Statements)
-                            Walk(stmt, nesting + 1);
-                    }
+                    WalkSwitchStatement(sw, nesting);
                     return;
                 case SwitchExpressionSyntax swe:
-                    Complexity += 1 + nesting;
-                    WalkHeader(swe.GoverningExpression, nesting + 1);
-                    foreach (var arm in swe.Arms)
-                    {
-                        // #22: walk arm.Pattern too (sonar visits the whole arm at nesting + 1), so a
-                        // constant-expression ternary inside a pattern is scored. No-op for ordinary
-                        // patterns, which hold no control flow.
-                        WalkHeader(arm.Pattern, nesting + 1);
-                        WalkHeader(arm.WhenClause?.Condition, nesting + 1);
-                        Walk(arm.Expression, nesting + 1);
-                    }
+                    WalkSwitchExpression(swe, nesting);
                     return;
                 case CatchClauseSyntax cc:
                     Complexity += 1 + nesting;
@@ -279,6 +249,67 @@ public static class Complexity
             {
                 Complexity += 1;
                 Walk(ifs.Else.Statement, nesting + 1);
+            }
+        }
+
+        private void WalkFor(ForStatementSyntax f, int nesting)
+        {
+            Complexity += 1 + nesting;
+            // The whole for-header lives inside the nested scope (sonar visits the entire
+            // ForStatement at nesting + 1): declaration, initializers, condition, AND
+            // incrementors — so a ternary/lambda in an incrementor is scored and nested.
+            WalkHeader(f.Declaration, nesting + 1);
+            foreach (var init in f.Initializers) WalkHeader(init, nesting + 1);
+            WalkHeader(f.Condition, nesting + 1);
+            foreach (var inc in f.Incrementors) WalkHeader(inc, nesting + 1);
+            Walk(f.Statement, nesting + 1);
+        }
+
+        private void WalkSwitchStatement(SwitchStatementSyntax sw, int nesting)
+        {
+            Complexity += 1 + nesting;
+            WalkHeader(sw.Expression, nesting + 1);
+            foreach (var section in sw.Sections)
+            {
+                foreach (var label in section.Labels)
+                    WalkSwitchLabel(label, nesting + 1);
+                foreach (var stmt in section.Statements)
+                    Walk(stmt, nesting + 1);
+            }
+        }
+
+        // `case ... when <expr>:` guards live in the nested scope too (sonar visits the whole switch at
+        // nesting + 1) — walk each label's `when` condition. #22: also walk the label's pattern / constant
+        // value so control flow hiding in a constant-expression ternary (`case (true ? 1 : 2):`) is
+        // scored, matching sonar's base.VisitSwitchStatement which visits the whole label subtree. A
+        // normal pattern/constant holds no control flow, so this is a no-op there. The passed nesting is
+        // already the raised (switch nesting + 1) level.
+        private void WalkSwitchLabel(SwitchLabelSyntax label, int nesting)
+        {
+            switch (label)
+            {
+                case CasePatternSwitchLabelSyntax cpl:
+                    WalkHeader(cpl.Pattern, nesting);
+                    WalkHeader(cpl.WhenClause?.Condition, nesting);
+                    break;
+                case CaseSwitchLabelSyntax csl:
+                    WalkHeader(csl.Value, nesting);
+                    break;
+            }
+        }
+
+        private void WalkSwitchExpression(SwitchExpressionSyntax swe, int nesting)
+        {
+            Complexity += 1 + nesting;
+            WalkHeader(swe.GoverningExpression, nesting + 1);
+            foreach (var arm in swe.Arms)
+            {
+                // #22: walk arm.Pattern too (sonar visits the whole arm at nesting + 1), so a
+                // constant-expression ternary inside a pattern is scored. No-op for ordinary
+                // patterns, which hold no control flow.
+                WalkHeader(arm.Pattern, nesting + 1);
+                WalkHeader(arm.WhenClause?.Condition, nesting + 1);
+                Walk(arm.Expression, nesting + 1);
             }
         }
     }

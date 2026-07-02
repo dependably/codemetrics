@@ -67,45 +67,55 @@ public static class CliArgs
             case "--version":
                 return CliStatus.Version;
             default:
-                // Flags that take a value consume the next token; everything else is the path.
-                if (!ValuedOptions.Contains(args[i]))
-                {
-                    // Reject an unrecognized flag-looking token rather than silently treating it as the
-                    // path. Swallowing a typo'd flag (e.g. `--fail-no` for `--fail-on`) would drop the CI
-                    // gate and let a dirty repo exit 0 — a silent correctness failure. Usage error path.
-                    if (args[i].StartsWith('-'))
-                    {
-                        Console.Error.WriteLine($"unknown option: '{args[i]}'");
-                        return CliStatus.UsageError;
-                    }
-                    // Extra positional tokens (beyond the path) are a usage error — a de-dashed gate
-                    // flag (e.g. `fail-on severity=high`) would otherwise be silently dropped,
-                    // configuring no gate and letting a dirty repo exit 0.
-                    if (b.Path is not null)
-                    {
-                        Console.Error.WriteLine($"unexpected argument: '{args[i]}'");
-                        return CliStatus.UsageError;
-                    }
-                    b.Path = args[i];
-                    return CliStatus.Ok;
-                }
-                if (++i >= args.Length)
-                {
-                    Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
-                    return CliStatus.UsageError;
-                }
-                // Reject a valued flag that would consume another known flag as its value — e.g.
-                // `--exclude --fail-on …` would swallow `--fail-on` as the glob, silently dropping
-                // the CI gate and letting a dirty repo exit 0.
-                if (args[i].StartsWith("--") && AllKnownFlags.Contains(args[i]))
-                {
-                    Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
-                    return CliStatus.UsageError;
-                }
-                if (ApplyValued(b, args[i - 1], args[i])) return CliStatus.Ok;
-                Console.Error.WriteLine($"invalid value for '{args[i - 1]}': '{args[i]}'");
-                return CliStatus.UsageError;
+                return ConsumeValueOrPath(b, args, ref i);
         }
+    }
+
+    /// <summary>
+    /// Handles the token at <paramref name="i"/> when it is not a bare flag: it is either a valued
+    /// flag (whose following token is consumed as the value), the single positional path, or an
+    /// invalid token (unknown flag, extra positional, missing/invalid value) — each a usage error.
+    /// </summary>
+    private static CliStatus ConsumeValueOrPath(Builder b, string[] args, ref int i)
+    {
+        // Flags that take a value consume the next token; everything else is the path.
+        if (!ValuedOptions.Contains(args[i]))
+        {
+            // Reject an unrecognized flag-looking token rather than silently treating it as the
+            // path. Swallowing a typo'd flag (e.g. `--fail-no` for `--fail-on`) would drop the CI
+            // gate and let a dirty repo exit 0 — a silent correctness failure. Usage error path.
+            if (args[i].StartsWith('-'))
+            {
+                Console.Error.WriteLine($"unknown option: '{args[i]}'");
+                return CliStatus.UsageError;
+            }
+            // Extra positional tokens (beyond the path) are a usage error — a de-dashed gate
+            // flag (e.g. `fail-on severity=high`) would otherwise be silently dropped,
+            // configuring no gate and letting a dirty repo exit 0.
+            if (b.Path is not null)
+            {
+                Console.Error.WriteLine($"unexpected argument: '{args[i]}'");
+                return CliStatus.UsageError;
+            }
+            b.Path = args[i];
+            return CliStatus.Ok;
+        }
+        if (++i >= args.Length)
+        {
+            Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
+            return CliStatus.UsageError;
+        }
+        // Reject a valued flag that would consume another known flag as its value — e.g.
+        // `--exclude --fail-on …` would swallow `--fail-on` as the glob, silently dropping
+        // the CI gate and letting a dirty repo exit 0.
+        if (args[i].StartsWith("--") && AllKnownFlags.Contains(args[i]))
+        {
+            Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
+            return CliStatus.UsageError;
+        }
+        if (ApplyValued(b, args[i - 1], args[i])) return CliStatus.Ok;
+        Console.Error.WriteLine($"invalid value for '{args[i - 1]}': '{args[i]}'");
+        return CliStatus.UsageError;
     }
 
     /// <summary>Flags that consume the following token as their value.</summary>

@@ -303,9 +303,7 @@ public static class Diagnostics
     {
         if (kind.Equals("enum", StringComparison.OrdinalIgnoreCase)) return true;
         if (methodCount == 0) return true; // no behavior — a pure data holder
-        foreach (var suffix in DataTypeSuffixes)
-            if (name.EndsWith(suffix, StringComparison.Ordinal)) return true;
-        return false;
+        return DataTypeSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal));
     }
 
     /// <summary>Namespace-level conclusion, or null. Skips test namespaces and phantom tiny namespaces.</summary>

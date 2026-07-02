@@ -47,18 +47,7 @@ public static class App
     private static int RunCore(string[] args)
     {
         var parse = CliArgs.Parse(args);
-        switch (parse.Status)
-        {
-            case CliStatus.Help:
-                CliArgs.PrintUsage();                // help is requested output -> stdout, exit 0
-                return 0;
-            case CliStatus.Version:
-                Console.WriteLine($"codemetrics {ToolVersion()}");
-                return 0;
-            case CliStatus.UsageError:
-                CliArgs.PrintUsage(Console.Error);   // usage error -> usage to stderr, exit 2
-                return UsageErrorExitCode;
-        }
+        if (ResolveEarlyExit(parse) is { } earlyExit) return earlyExit;
 
         var options = parse.Options!;
 
@@ -78,30 +67,13 @@ public static class App
         catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException
                                        or IOException or UnauthorizedAccessException)
         {
-            // IOException covers DirectoryNotFoundException and other OS-level read failures;
-            // UnauthorizedAccessException covers permission-denied on the config file.
+            // IOException also stands in for DirectoryNotFoundException and other OS-level read
+            // failures, and UnauthorizedAccessException for a permission-denied config file.
             Console.Error.WriteLine($"config error: {ex.Message}");
             return OperationalErrorExitCode; // bad/missing config is an operational error
         }
 
-        // Gate integrity: the lcom4/coupling thresholds are only evaluated in the semantic tier
-        // (RepositoryAnalyzer.CountTypeGateBreaches), so under --no-semantic they can never fire and the
-        // process would exit 0 on a dirty repo — a gate the operator believes is armed. Fail loud: reject
-        // this combination as a usage error (exit 2) rather than silently no-op. Checked here, after
-        // ApplyConfig, so a config-sourced failOn is caught too.
-        if (options.NoSemantic)
-        {
-            var inertGates = SemanticOnlyGates
-                .Where(g => options.FailOn.ContainsKey(g))
-                .ToList();
-            if (inertGates.Count > 0)
-            {
-                Console.Error.WriteLine(
-                    $"usage error: --fail-on {string.Join("/", inertGates)} require(s) the semantic tier " +
-                    "and cannot be evaluated under --no-semantic (the gate would silently never fire)");
-                return UsageErrorExitCode;
-            }
-        }
+        if (CheckInertSemanticGates(options) is { } gateError) return gateError;
 
         // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
         // method list is never held in memory (critical for very large repositories and --no-semantic).
@@ -109,40 +81,95 @@ public static class App
         if (options.JsonPath is not null) sinks.Add(JsonResultStream.ToFile(options.JsonPath));
         if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
 
-        // All sinks are opened (Begin called in BuildSink). Wrap Analyze→Finish so that any exception
-        // during analysis triggers the abort path on every sink: writer+stream are disposed and the
-        // partial .tmp file is deleted, leaving no corrupt JSON at the requested output path.
-        AnalysisReport? report = null;
-        int exitCode = 0;
-        bool gated = false;
+        var (report, exitCode, gated) = RunAnalysis(options, sinks);
 
+        if (options.Format == OutputFormat.Human)
+            ConsoleReporter.Write(report, options.Top);
+
+        if (gated)
+            Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
+
+        return exitCode;
+    }
+
+    /// <summary>
+    /// Maps a non-Ok parse outcome (help/version/usage error) to its exit code, printing the
+    /// appropriate output, or returns null when parsing succeeded and analysis should proceed.
+    /// </summary>
+    private static int? ResolveEarlyExit(CliParse parse)
+    {
+        switch (parse.Status)
+        {
+            case CliStatus.Help:
+                CliArgs.PrintUsage();                // help is requested output -> stdout, exit 0
+                return 0;
+            case CliStatus.Version:
+                Console.WriteLine($"codemetrics {ToolVersion()}");
+                return 0;
+            case CliStatus.UsageError:
+                CliArgs.PrintUsage(Console.Error);   // usage error -> usage to stderr, exit 2
+                return UsageErrorExitCode;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// Gate integrity: the lcom4/coupling thresholds are only evaluated in the semantic tier
+    /// (RepositoryAnalyzer.CountTypeGateBreaches), so under --no-semantic they can never fire and the
+    /// process would exit 0 on a dirty repo — a gate the operator believes is armed. Returns the usage
+    /// error code for that inert combination (checked after ApplyConfig, so a config-sourced failOn is
+    /// caught too), or null when the configuration is sound.
+    /// </summary>
+    private static int? CheckInertSemanticGates(CliOptions options)
+    {
+        if (!options.NoSemantic) return null;
+
+        var inertGates = SemanticOnlyGates
+            .Where(g => options.FailOn.ContainsKey(g))
+            .ToList();
+        if (inertGates.Count == 0) return null;
+
+        Console.Error.WriteLine(
+            $"usage error: --fail-on {string.Join("/", inertGates)} require(s) the semantic tier " +
+            "and cannot be evaluated under --no-semantic (the gate would silently never fire)");
+        return UsageErrorExitCode;
+    }
+
+    /// <summary>
+    /// Runs the analysis, resolves the exit code (gate breach → 1) BEFORE finishing the JSON so the
+    /// envelope's summary.exitCode is the real process code, and finishes every sink. Any exception
+    /// during analysis aborts every sink (disposing writer+stream and deleting the partial .tmp file so
+    /// no corrupt JSON is left at the requested output path) and rethrows to the top-level guard.
+    /// </summary>
+    private static (AnalysisReport Report, int ExitCode, bool Gated) RunAnalysis(
+        CliOptions options, List<JsonResultStream> sinks)
+    {
+        // All sinks are opened (Begin called in BuildSink).
         try
         {
-            report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks, options));
+            var report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks, options));
 
-            // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached. Resolve the exit
-            // code BEFORE finishing the JSON so the envelope's summary.exitCode is the real process code.
+            // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached.
             bool gateConfigured = options.FailOn.Count > 0 || options.FailOnSeverity is not null;
-            gated = gateConfigured && report.Meta.GateBreaches > 0;
-            exitCode = gated ? GateBreachExitCode : 0;
+            bool gated = gateConfigured && report.Meta.GateBreaches > 0;
+            int exitCode = gated ? GateBreachExitCode : 0;
 
             foreach (var s in sinks) s.Finish(report, exitCode);
             if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
+
+            return (report, exitCode, gated);
         }
         catch
         {
             // Abort every sink: disposes writer+stream and deletes the partial .tmp file.
-            foreach (var s in sinks) { try { s.Dispose(); } catch { } }
+            foreach (var s in sinks)
+            {
+                try { s.Dispose(); }
+                catch { /* Best-effort cleanup on an already-failing path: a dispose failure must not mask the original exception. */ }
+            }
             throw;
         }
-
-        if (options.Format == OutputFormat.Human)
-            ConsoleReporter.Write(report!, options.Top);
-
-        if (gated)
-            Console.Error.WriteLine($"gate: {report!.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
-
-        return exitCode;
     }
 
     /// <summary>

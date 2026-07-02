@@ -128,21 +128,32 @@ public sealed class CodeMetricsConfig
             // no-op that disables the gate — mirroring the suite "bad config -> config error" contract.
             // Only unrecognised keys stay silently ignored.
             if (prop.Name.Equals("severity", StringComparison.OrdinalIgnoreCase))
-            {
-                if (prop.Value.ValueKind == JsonValueKind.String
-                    && CliArgs.ParseFailOnSeverity(prop.Value.GetString() ?? "") is { } level)
-                    severity = level;
-                else
-                    throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
-                continue;
-            }
-
-            if (!FailOnMetrics.Contains(prop.Name)) continue;
-            if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var value))
-                into[prop.Name.ToLowerInvariant()] = value;
+                severity = ReadFailOnSeverity(prop);
             else
-                throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
+                ReadFailOnMetric(prop, into);
         }
+    }
+
+    /// <summary>Parses the <c>failOn.severity</c> value, throwing on a non-string or unknown level.</summary>
+    private static Severity ReadFailOnSeverity(JsonProperty prop)
+    {
+        if (prop.Value.ValueKind == JsonValueKind.String
+            && CliArgs.ParseFailOnSeverity(prop.Value.GetString() ?? "") is { } level)
+            return level;
+        throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
+    }
+
+    /// <summary>
+    /// Applies one <c>failOn</c> metric threshold. Unrecognised keys are silently ignored; a known
+    /// metric with a non-numeric value is a loud error (matching the suite's bad-config contract).
+    /// </summary>
+    private static void ReadFailOnMetric(JsonProperty prop, Dictionary<string, double> into)
+    {
+        if (!FailOnMetrics.Contains(prop.Name)) return;
+        if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var value))
+            into[prop.Name.ToLowerInvariant()] = value;
+        else
+            throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
     }
 
     private static void ReadExclude(JsonElement section, List<string> into, HashSet<string> seen)
