@@ -48,10 +48,11 @@ public static class Complexity
                     break;
                 // NOTE: `??` / `??=` (CoalesceExpression / CoalesceAssignmentExpression) and `?.`
                 // (ConditionalAccessExpression) are intentionally NOT counted toward cyclomatic
-                // complexity. McCabe cyclomatic counts control-flow decision points; these are
-                // null-guard *expression* operators, and the reference implementations we cross-check
-                // against (Visual Studio, per CLAUDE.md) exclude them too. See the golden in
-                // ComplexityTests that pins this exclusion.
+                // complexity. This is our deliberate decision: McCabe cyclomatic counts control-flow
+                // decision points, and these are null-guard *expression* operators, not decision points.
+                // (An IL-based counter such as Visual Studio's does treat `??` as a branch; we don't —
+                // there is no VS authority for excluding it.) See the golden in ComplexityTests that
+                // pins this exclusion.
                 case BinaryExpressionSyntax b
                     when b.IsKind(SyntaxKind.LogicalAndExpression)
                       || b.IsKind(SyntaxKind.LogicalOrExpression):
@@ -83,14 +84,18 @@ public static class Complexity
     // Embedded statement/expression bodies are dispatched with Walk (not WalkChildren) so a body
     // that IS itself a control-flow construct — a nested switch-expression, a chained ternary, a
     // brace-free `while (a) if (b) {}` — is scored. Walk falls through to `default: WalkChildren`
-    // for ordinary blocks, so braced code is unchanged. Each construct's condition/header is walked
-    // too (at the construct's own, un-incremented nesting level) via WalkHeader, so control flow
-    // hiding inside a condition (a ternary/lambda in an `if`/loop/`catch when` test) is not invisible.
+    // for ordinary blocks, so braced code is unchanged. Matching SonarSource, each construct's
+    // condition/header is walked as part of the nested scope (at nesting + 1, the same level as the
+    // body): sonar-dotnet does IncreaseComplexityByNestingPlusOne and then visits the whole construct
+    // subtree — condition INCLUDED — at the raised nesting. So control flow hiding inside a condition
+    // (a ternary/lambda in an `if`/loop/`catch when`/`case ... when`/switch test) is both scored and
+    // nested exactly like the body.
     //
-    // BY DESIGN: recursion carries no cognitive increment here. SonarSource's model adds +1 per
-    // method in a recursion cycle, but that needs cross-method call-graph analysis (the semantic
-    // tier); this walker is per-body and purely syntactic (the reference-free design in CLAUDE.md),
-    // so recursive methods score slightly below SonarQube. Documented, not implemented.
+    // BY DESIGN (a scope choice, not a technical impossibility): recursion carries no cognitive
+    // increment here. SonarSource's model adds +1 per method in a recursion cycle, and it detects that
+    // PURELY SYNTACTICALLY — a direct self-invocation, matched by identifier name and argument count,
+    // needs no call graph or semantic model. We simply choose not to detect direct self-calls, so
+    // recursive methods score one below SonarQube. Documented, deliberately not implemented.
     private sealed class CognitiveWalker
     {
         public int Complexity;
@@ -103,9 +108,10 @@ public static class Complexity
                 Walk(child, nesting);
         }
 
-        // A control-flow construct's condition/header is evaluated at the construct's own level,
-        // so it is walked at the current (un-incremented) nesting — but it IS walked, so nested
-        // control flow inside it still scores.
+        // Walks a control-flow construct's condition/header. Callers pass the raised (nesting + 1)
+        // level so the header is scored inside the construct's nested scope — matching sonar-dotnet,
+        // which visits the whole construct (condition INCLUDED) at nesting + 1. Control flow hiding
+        // in a condition is thus both scored and nested exactly like the body.
         private void WalkHeader(SyntaxNode? header, int nesting)
         {
             if (header is not null) Walk(header, nesting);
@@ -120,53 +126,66 @@ public static class Complexity
                     return;
                 case ForStatementSyntax f:
                     Complexity += 1 + nesting;
-                    WalkHeader(f.Condition, nesting);
+                    // The whole for-header lives inside the nested scope (sonar visits the entire
+                    // ForStatement at nesting + 1): declaration, initializers, condition, AND
+                    // incrementors — so a ternary/lambda in an incrementor is scored and nested.
+                    WalkHeader(f.Declaration, nesting + 1);
+                    foreach (var init in f.Initializers) WalkHeader(init, nesting + 1);
+                    WalkHeader(f.Condition, nesting + 1);
+                    foreach (var inc in f.Incrementors) WalkHeader(inc, nesting + 1);
                     Walk(f.Statement, nesting + 1);
                     return;
                 case ForEachStatementSyntax fe:
                     Complexity += 1 + nesting;
-                    WalkHeader(fe.Expression, nesting);
+                    WalkHeader(fe.Expression, nesting + 1);
                     Walk(fe.Statement, nesting + 1);
                     return;
                 case ForEachVariableStatementSyntax fev:
                     Complexity += 1 + nesting;
-                    WalkHeader(fev.Expression, nesting);
+                    WalkHeader(fev.Expression, nesting + 1);
                     Walk(fev.Statement, nesting + 1);
                     return;
                 case WhileStatementSyntax w:
                     Complexity += 1 + nesting;
-                    WalkHeader(w.Condition, nesting);
+                    WalkHeader(w.Condition, nesting + 1);
                     Walk(w.Statement, nesting + 1);
                     return;
                 case DoStatementSyntax d:
                     Complexity += 1 + nesting;
-                    WalkHeader(d.Condition, nesting);
+                    WalkHeader(d.Condition, nesting + 1);
                     Walk(d.Statement, nesting + 1);
                     return;
                 case SwitchStatementSyntax sw:
                     Complexity += 1 + nesting;
-                    WalkHeader(sw.Expression, nesting);
+                    WalkHeader(sw.Expression, nesting + 1);
                     foreach (var section in sw.Sections)
+                    {
+                        // `case ... when <expr>:` guards live in the nested scope too (sonar visits
+                        // the whole switch at nesting + 1) — walk each label's `when` condition.
+                        foreach (var label in section.Labels)
+                            if (label is CasePatternSwitchLabelSyntax cpl)
+                                WalkHeader(cpl.WhenClause?.Condition, nesting + 1);
                         foreach (var stmt in section.Statements)
                             Walk(stmt, nesting + 1);
+                    }
                     return;
                 case SwitchExpressionSyntax swe:
                     Complexity += 1 + nesting;
-                    WalkHeader(swe.GoverningExpression, nesting);
+                    WalkHeader(swe.GoverningExpression, nesting + 1);
                     foreach (var arm in swe.Arms)
                     {
-                        WalkHeader(arm.WhenClause?.Condition, nesting);
+                        WalkHeader(arm.WhenClause?.Condition, nesting + 1);
                         Walk(arm.Expression, nesting + 1);
                     }
                     return;
                 case CatchClauseSyntax cc:
                     Complexity += 1 + nesting;
-                    WalkHeader(cc.Filter?.FilterExpression, nesting);
+                    WalkHeader(cc.Filter?.FilterExpression, nesting + 1);
                     if (cc.Block is not null) Walk(cc.Block, nesting + 1);
                     return;
                 case ConditionalExpressionSyntax cond:
                     Complexity += 1 + nesting;
-                    WalkHeader(cond.Condition, nesting);
+                    WalkHeader(cond.Condition, nesting + 1);
                     Walk(cond.WhenTrue, nesting + 1);
                     Walk(cond.WhenFalse, nesting + 1);
                     return;
@@ -188,7 +207,7 @@ public static class Complexity
         private void ProcessIf(IfStatementSyntax ifs, int nesting, bool isElseIf)
         {
             Complexity += isElseIf ? 1 : 1 + nesting;
-            WalkHeader(ifs.Condition, nesting);
+            WalkHeader(ifs.Condition, nesting + 1);
             Walk(ifs.Statement, nesting + 1);
 
             if (ifs.Else is null) return;
