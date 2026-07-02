@@ -15,7 +15,9 @@ public class ComplexityTests
     // statement's `default:` (which is not counted), so it is skipped: 1 (base) + 2 real arms = 3.
     // This makes the switch-expression and switch-statement goldens above consistent (both 3).
     [InlineData("int M(int x) => x switch { 1 => 1, 2 => 2, _ => 0 };", 3)]
-    // ?? / ??= / ?. are intentionally NOT cyclomatic decision points (McCabe / VS parity): still 1.
+    // ?? / ??= / ?. are intentionally NOT cyclomatic decision points — our deliberate decision that
+    // null-guard operators are not McCabe decision points (VS's IL-based counter actually DOES treat
+    // ?? as a branch, so there is no VS authority for this exclusion): still 1.
     [InlineData("int M(int? a, int? b, int c) => a ?? b ?? c;", 1)]
     [InlineData("int M(string? s) => s?.Length ?? 0;", 1)]
     public void Cyclomatic(string member, int expected)
