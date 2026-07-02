@@ -1,3 +1,4 @@
+using System.Globalization;
 using Xunit;
 
 namespace CodeMetrics.Tests;
@@ -85,11 +86,23 @@ public class CliArgsTests
         => Assert.Null(CliArgs.Parse(new[] { "p" }).Options!.FailOnSeverity);
 
     // --fail-on with a decimal threshold must parse correctly under invariant culture (issue #6).
+    // The assertion runs under de-DE (decimal separator ',', thousands separator '.') so that the
+    // OLD culture-sensitive double.TryParse would interpret "20.5" as 205.0, causing this assertion
+    // to fail on unfixed code.  The fixed invariant-culture parse must still yield 20.5.
     [Fact]
     public void FailOnFloatThresholdParsesInvariantCulture()
     {
-        var o = CliArgs.Parse(new[] { "--fail-on", "mi=20.5", "p" }).Options!;
-        Assert.Equal(20.5, o.FailOn["mi"]);
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+        try
+        {
+            var o = CliArgs.Parse(new[] { "--fail-on", "mi=20.5", "p" }).Options!;
+            Assert.Equal(20.5, o.FailOn["mi"]);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
     }
 
     // A bad --fail-on spec is a usage error -> exit 2.

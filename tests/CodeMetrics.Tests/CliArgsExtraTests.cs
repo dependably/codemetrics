@@ -3,6 +3,7 @@ using Xunit;
 namespace CodeMetrics.Tests;
 
 /// <summary>Covers CLI parsing branches not exercised by CliArgsTests (--format, --json, usage).</summary>
+[Collection("ConsoleRedirect")]
 public class CliArgsExtraTests
 {
     [Fact]

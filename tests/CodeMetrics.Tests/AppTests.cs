@@ -7,6 +7,7 @@ namespace CodeMetrics.Tests;
 /// End-to-end tests that drive <see cref="App.Run"/>, exercising the CLI wiring, the console
 /// reporter, and the streaming JSON writer (the previously untested presentation/entry layers).
 /// </summary>
+[Collection("ConsoleRedirect")]
 public class AppTests : IDisposable
 {
     private readonly string _dir;
