@@ -121,4 +121,347 @@ public class AnalyzerTests
         Assert.Contains("Get", seen);
         Assert.Contains("Hello", seen);
     }
+
+    // ---- Ancestor-path suppression (issue #9): tokens matched against the *absolute* path let a
+    // directory *above* the analysis root silently exclude (Site B) or test-suppress (Site A) the whole
+    // repo, exiting 0 on dirty code. The fix relativizes to the analysis root before matching. ----
+
+    // A class with a genuinely complex method (cyclomatic ~31, cognitive ~30, low MI) — reliably
+    // diagnosed as an unmaintainable hotspot at High/Critical, so a `--fail-on severity=high` gate must
+    // trip on it. Type/namespace names are ordinary, so ONLY a `tests/`-style path could suppress it.
+    private static string ComplexService(string typeName = "Service")
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace App;");
+        sb.AppendLine($"public class {typeName} {{");
+        sb.AppendLine("  public int Classify(int n) {");
+        for (var i = 0; i < 30; i++)
+            sb.AppendLine($"    if (n == {i}) return {i};");
+        sb.AppendLine("    return -1;");
+        sb.AppendLine("  }");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Runs the analyzer over a repo whose root is deliberately nested under an <paramref name="ancestor"/>
+    /// directory (e.g. "test" or "packages") — reproducing CI checkouts like /home/runner/test/workspace
+    /// or /Users/me/packages/repo. The ancestor is ABOVE the analysis root, so it must not affect results.
+    /// </summary>
+    private static AnalysisReport AnalyzeUnderAncestor(
+        string ancestor,
+        IReadOnlyDictionary<string, string> files,
+        Func<string, CliOptions>? optionsFor = null)
+    {
+        var unique = Path.Combine(Path.GetTempPath(), "cm-anc-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(unique, ancestor, "repo");
+        Directory.CreateDirectory(root);
+        try
+        {
+            foreach (var (name, content) in files)
+            {
+                var full = Path.Combine(root, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, content);
+            }
+            return RepositoryAnalyzer.Analyze((optionsFor ?? TestSupport.DefaultOptions)(root), null);
+        }
+        finally
+        {
+            try { Directory.Delete(unique, recursive: true); }
+            catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {unique}: {ex.Message}"); }
+        }
+    }
+
+    [Fact]
+    public void TestAncestorSegmentDoesNotSuppressDiagnoses() // issue #9 Site A
+    {
+        var r = AnalyzeUnderAncestor("test",
+            new Dictionary<string, string> { ["src.cs"] = ComplexService() },
+            optionsFor: p => TestSupport.DefaultOptions(p) with { FailOnSeverity = Severity.High });
+        // OLD behavior: the "/test/" ancestor made IsTestContext classify the file as test code, so
+        // ForMethod returned null, findings were empty, and the gate passed (0 breaches) on dirty code.
+        Assert.NotEmpty(r.Diagnoses);
+        Assert.Contains(r.Diagnoses, d => d.Subject.Contains("Classify"));
+        Assert.True(r.Meta.GateBreaches >= 1, "the severity=high gate must trip on the complex method");
+    }
+
+    [Fact]
+    public void PackagesAncestorSegmentDoesNotExcludeFiles() // issue #9 Site B
+    {
+        var r = AnalyzeUnderAncestor("packages",
+            new Dictionary<string, string> { ["src.cs"] = TwoTypes });
+        // OLD behavior: "/packages/" matched DefaultExcludes against the absolute path, excluding EVERY
+        // file → analyzed 0, exit 0, and any --fail-on trivially passed.
+        Assert.Equal(1, r.Meta.FilesAnalyzed);
+        Assert.Equal(2, r.Summary.Types);
+    }
+
+    [Fact]
+    public void InRepoTestsSubdirIsStillTestContext() // issue #9 regression guard (Site A)
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["tests/Probe.cs"] = ComplexService("Service"), // genuine in-repo tests/ dir
+            ["src/Other.cs"] = ComplexService("Other"),
+        });
+        // The tests/ file's complex method is suppressed; the src/ one is diagnosed. The two differ only
+        // by containing type so both are analyzed (not deduped) and distinguishable in the subject.
+        Assert.Contains(r.Diagnoses, d => d.Subject.Contains("Other.Classify"));
+        Assert.DoesNotContain(r.Diagnoses, d => d.Subject.Contains("Service.Classify"));
+    }
+
+    [Fact]
+    public void InRepoBinDirIsStillExcluded() // issue #9 regression guard (Site B)
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["bin/Generated.cs"] = "namespace App; public class Gen { public void M() { } }",
+            ["src/Keep.cs"] = "namespace App; public class Keep { public void M() { } }",
+        });
+        Assert.Contains(r.Types, t => t.Name == "Keep");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Gen");
+    }
+
+    // ---- Issue #13: LCOM4 must union method→method edges that run through a GENERIC private helper.
+    // First() and Second() share no field; their only connection is the generic Helper<T>. A call to
+    // Helper(a) surfaces as the *constructed* Helper<int>, which the OLD code recorded verbatim while the
+    // method index is keyed by the *original definition* Helper<T> — so the edge was dropped and LCOM4
+    // read 3 (three singleton components). Normalizing callees to OriginalDefinition unions them → 1. ----
+    private const string GenericHelperCohesion = """
+        namespace N;
+        public class Registry
+        {
+            private T Helper<T>(T x) => x;
+            public int First(int a) => Helper(a);
+            public string Second(string b) => Helper(b);
+        }
+        """;
+
+    [Fact]
+    public void Lcom4UnionsMethodsThroughGenericHelper() // issue #13
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = GenericHelperCohesion });
+        // Golden: 1 (cohesive). OLD (constructed-vs-original mismatch) produced 3 — a spurious
+        // low-cohesion signal on a genuinely cohesive generic class.
+        Assert.Equal(1, TypeNamed(r, "Registry").Lcom4);
+    }
+
+    // ---- Issue #14: a nested type's references and SLOC must NOT inflate the enclosing type. Outer
+    // touches only Widget; Inner touches only Gadget. The OLD DescendantNodes() walk pulled Inner's body
+    // into Outer, so Outer's InRepoCoupling read 2 (Widget + Gadget) and Outer's SLOC double-counted
+    // Inner's lines. Pruning descent at nested type declarations (and subtracting nested spans from SLOC)
+    // scopes each type to its direct members, matching CollectLcom/Rollup and Visual Studio. ----
+    private const string NestedTypeCoupling = """
+        namespace N;
+        public class Outer
+        {
+            public Widget MakeWidget() => new Widget();
+            public class Inner
+            {
+                public Gadget MakeGadget() => new Gadget();
+            }
+        }
+        public class Widget { }
+        public class Gadget { }
+        """;
+
+    [Fact]
+    public void NestedTypeDoesNotInflateEnclosingCoupling() // issue #14
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
+        var outer = TypeNamed(r, "Outer");
+        var inner = TypeNamed(r, "Inner");
+        // Golden: Outer -> {Widget} only (1); OLD counted {Widget, Gadget} = 2 by absorbing Inner's body.
+        Assert.Equal(1, outer.InRepoCoupling);
+        Assert.Equal(1, inner.InRepoCoupling); // Inner -> {Gadget}
+    }
+
+    [Fact]
+    public void NestedTypeSlocIsNotDoubleCounted() // issue #14
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
+        var outer = TypeNamed(r, "Outer");
+        var inner = TypeNamed(r, "Inner");
+        // Inner's own SLOC: "public class Inner" + the MakeGadget line = 2 (braces excluded).
+        Assert.Equal(2, inner.Sloc);
+        // Outer's SLOC is its OWN lines only: "public class Outer" + the MakeWidget line = 2. The OLD
+        // code counted 4 (the two Inner lines again). Outer must exclude the nested span.
+        Assert.Equal(2, outer.Sloc);
+    }
+
+    // ---- Issue #20 decision: REGISTER in-repo enum/delegate declarations into the repo boundary.
+    // Rationale: ClassCoupling already counts a repo enum/delegate (they pass the SpecialType.None
+    // filter), but InRepoCoupling — "the actionable one" per CLAUDE.md — and namespace Ca/Ce/typeCount
+    // omitted them because ProcessTypes only visited TypeDeclarationSyntax. That asymmetry silently
+    // dropped real in-repo dependencies. We now register a lightweight TypeData (identity/namespace/kind/
+    // SLOC only; LCOM4/DIT stay 0 — meaningless for these kinds) so the coupling and namespace graphs see
+    // them. Alternative (documenting the exclusion) was rejected: the boundary side-effect is a real,
+    // undocumented undercount, not an intended design. ----
+    private const string EnumAndDelegateReference = """
+        namespace N;
+        public enum Color { Red, Green, Blue }
+        public delegate void Notify(int code);
+        public class Painter
+        {
+            public Color Favorite() => Color.Red;
+            public void Register(Notify n) { }
+        }
+        """;
+
+    [Fact]
+    public void InRepoEnumAndDelegateCountTowardCoupling() // issue #20
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
+        var painter = TypeNamed(r, "Painter");
+        // Golden: Painter -> {Color, Notify} in-repo (2). OLD read 0 (neither entered inRepo), while
+        // ClassCoupling still saw them — the exact asymmetry the ticket flags.
+        Assert.Equal(2, painter.InRepoCoupling);
+        Assert.True(painter.ClassCoupling >= 2);
+        // Enum and delegate are now first-class members of the boundary.
+        Assert.Contains(r.Types, t => t.Name == "Color" && t.Kind == "enum");
+        Assert.Contains(r.Types, t => t.Name == "Notify" && t.Kind == "delegate");
+    }
+
+    [Fact]
+    public void NamespaceTypeCountIncludesEnumAndDelegate() // issue #20
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
+        var n = r.Namespaces.First(x => x.Name == "N");
+        // Golden: 3 (Painter + Color + Notify). OLD undercounted at 1 (Painter only).
+        Assert.Equal(3, n.TypeCount);
+    }
+
+    // Issue #17C: nested-block namespaces. The method side must join every enclosing namespace segment
+    // (outermost-first) so it agrees with the semantic type side; FirstOrDefault() recorded only "B".
+    private const string NestedBlockNamespace = """
+        namespace A
+        {
+            namespace B
+            {
+                public class C
+                {
+                    public void M() { }
+                }
+            }
+        }
+        """;
+
+    [Fact]
+    public void NestedBlockNamespaceMethodMatchesType() // issue #17C
+    {
+        var seen = new List<MethodMetric>();
+        var gate = new object();
+        var r = TestSupport.Analyze(
+            new Dictionary<string, string> { ["src.cs"] = NestedBlockNamespace },
+            sink: m => { lock (gate) seen.Add(m); });
+
+        var method = seen.Single(m => m.Name == "M");
+        var type = r.Types.Single(t => t.Name == "C");
+        // OLD: method.Namespace == "B" (only the innermost segment) while the type yielded "A.B".
+        Assert.Equal("A.B", method.Namespace);
+        Assert.Equal(type.Namespace, method.Namespace);
+    }
+
+    // Issue #15: one unreadable subdirectory must not abort the whole run. With IgnoreInaccessible=false
+    // (the old SearchOption overload) EnumerateFiles threw UnauthorizedAccessException mid-iteration and
+    // killed the run; the fix skips the inaccessible directory and still analyzes the readable files.
+    // Unix file-permission path; skipped on Windows and when running as root (root bypasses permissions).
+    [Fact]
+    public void UnreadableSubdirectoryDoesNotAbortRun() // issue #15
+    {
+        if (OperatingSystem.IsWindows()) return;
+        if (Environment.IsPrivilegedProcess) return;
+
+        var dir = Path.Combine(Path.GetTempPath(), "cm-inacc-" + Guid.NewGuid().ToString("N"));
+        var locked = Path.Combine(dir, "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(dir, "keep.cs"),
+            "namespace K; public class Keep { public void M() { } }");
+        File.WriteAllText(Path.Combine(locked, "hidden.cs"), "class H { void M() { } }");
+        File.SetUnixFileMode(locked, UnixFileMode.None); // remove all perms -> traversal would throw
+        try
+        {
+            var r = RepositoryAnalyzer.Analyze(TestSupport.DefaultOptions(dir), null);
+            Assert.True(r.Summary.Methods >= 1);
+            Assert.Contains(r.Types, t => t.Name == "Keep");
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {dir}: {ex.Message}"); }
+        }
+    }
+
+    // ---- Issue #15 (regressed enumeration): the #15 fix swapped the SearchOption overload for an
+    // EnumerationOptions whose constructor defaults AttributesToSkip = Hidden|System. On Unix a
+    // dot-prefixed directory is Hidden, so `.cs` under any dot-dir silently vanished from analysis
+    // (empirically `types 2` became `types 1`). Setting AttributesToSkip = 0 restores the old glob's
+    // reach; genuine build/vcs dirs are still dropped by IsExcluded, not by the OS hidden bit. ----
+    [Fact]
+    public void SourceUnderHiddenDotDirectoryIsStillAnalyzed() // issue #15 regression
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            [".gen/Hidden.cs"] = "namespace App; public class Hidden { public void M() { } }",
+            ["src/Plain.cs"] = "namespace App; public class Plain { public void M() { } }",
+            // Genuine build/vcs dirs must STILL be dropped by IsExcluded even though `.git` is itself a
+            // dot-dir now visible to the enumerator (AttributesToSkip=0 no longer hides it).
+            ["bin/Built.cs"] = "namespace App; public class Built { public void M() { } }",
+            ["obj/Obj.cs"] = "namespace App; public class Obj { public void M() { } }",
+            [".git/Git.cs"] = "namespace App; public class Git { public void M() { } }",
+        });
+        // OLD (AttributesToSkip default = Hidden|System): the `.gen` dot-dir was hidden-skipped, so
+        // Hidden vanished and only Plain survived (types == 1).
+        Assert.Contains(r.Types, t => t.Name == "Hidden");
+        Assert.Contains(r.Types, t => t.Name == "Plain");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Built");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Obj");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Git");
+    }
+
+    // ---- Issue #2 (Defect A end-to-end): a clean-metric method with a long parameter list must reach
+    // report.Diagnoses. Diagnostics.ShouldFlag admits it (params >= 7) and ForMethod labels it. ----
+    [Fact]
+    public void CleanEightParamMethodIsDiagnosedLongParameterList() // issue #2
+    {
+        var src = "namespace App; public class Svc { "
+            + "public int Wide(int a, int b, int c, int d, int e, int f, int g, int h) => a; }";
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        Assert.Contains(r.Diagnoses,
+            d => d.Kind == "long-parameter-list" && d.Subject.Contains("Wide"));
+    }
+
+    // ---- Issue #2 (Defect A eviction pin): the bounded _flagged heap ranks by FlaggedBand. On the OLD
+    // key that band was Diagnostics.MethodSeverity alone, so a clean-metric param-heavy method scored
+    // band None (0) and near-zero magnitude — evicted before BuildDiagnoses whenever the heap overflows
+    // (cap = max(50, top)). Folding the parameter-implied band into the ranking key lifts a >=10-param
+    // method to Medium, so it out-ranks the flood of merely-Low param-heavy methods and survives.
+    // The 61 methods live in ONE file (one syntax tree -> one thread-local heap) so the overflow is
+    // deterministic regardless of --max-degree. On the OLD key all 61 tie at band 0 / magnitude 1 and
+    // the highest-line entry (the 10-param, placed last) is evicted first -> its finding disappears. ----
+    [Fact]
+    public void ParamHeavyFindingSurvivesHeapEviction() // issue #2 (eviction)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace App; public class Flood {");
+        // 60 clean 7-param methods: each is a long-parameter-list finding (band Low after the fix),
+        // and well over the heap cap of 50 so the heap must evict.
+        for (var i = 0; i < 60; i++)
+            sb.AppendLine($"  public int M{i}(int a, int b, int c, int d, int e, int f, int g) => a;");
+        // One clean 10-param method, LAST (highest line): band None on the old key, band Medium on the
+        // fixed key. It is the finding whose survival distinguishes the two ranking keys.
+        sb.AppendLine("  public int Wide10(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j) => a;");
+        sb.AppendLine("}");
+
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = sb.ToString() });
+
+        // OLD ranking key: Wide10 (band 0, magnitude 1, highest line) is evicted first -> no diagnosis
+        // carrying "10 parameters". NEW key: Wide10 (band Medium) out-ranks every Low param method and
+        // is retained.
+        Assert.Contains(r.Diagnoses,
+            d => d.Kind == "long-parameter-list" && d.Detail.Contains("10 parameters"));
+    }
 }

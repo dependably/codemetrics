@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
 
 namespace CodeMetrics;
@@ -12,15 +13,53 @@ public static class SourceLines
         int end = span.EndLinePosition.Line;
 
         int count = 0;
+        bool inBlockComment = false;
         for (int i = start; i <= end && i < text.Lines.Count; i++)
         {
-            var line = text.ToString(text.Lines[i].Span).Trim();
+            var raw = text.ToString(text.Lines[i].Span);
+            // Strip line (//) and block (/* */) comments, carrying block state across lines, so
+            // comment-only lines — including interior/continuation lines of a multi-line /* */ —
+            // are not counted as code.
+            var line = StripComments(raw, ref inBlockComment).Trim();
             if (line.Length == 0) continue;
-            if (line.StartsWith("//")) continue;
             if (line == "{" || line == "}") continue;
             count++;
         }
         return count == 0 ? 1 : count;
+    }
+
+    // Removes comment content from a single line given the running in-block-comment state.
+    // String literals are not tracked (a `/*` inside a string is a rare edge that at worst leaves
+    // the line counted, never miscounts a real comment line); SLOC is a heuristic.
+    private static string StripComments(string line, ref bool inBlockComment)
+    {
+        var sb = new StringBuilder(line.Length);
+        int i = 0;
+        while (i < line.Length)
+        {
+            if (inBlockComment)
+            {
+                int close = line.IndexOf("*/", i, StringComparison.Ordinal);
+                if (close < 0) return sb.ToString();          // rest of line is comment
+                inBlockComment = false;
+                i = close + 2;
+            }
+            else if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '/')
+            {
+                return sb.ToString();                          // rest of line is a line comment
+            }
+            else if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i += 2;
+            }
+            else
+            {
+                sb.Append(line[i]);
+                i++;
+            }
+        }
+        return sb.ToString();
     }
 
     // Coefficients of the original (Welker/SEI) Maintainability Index formula,

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Xunit;
 
 namespace CodeMetrics.Tests;
@@ -84,7 +85,29 @@ public class CliArgsTests
     public void FailOnSeverityDefaultsToNull()
         => Assert.Null(CliArgs.Parse(new[] { "p" }).Options!.FailOnSeverity);
 
+    // --fail-on with a decimal threshold must parse correctly under invariant culture (issue #6).
+    // The assertion runs under de-DE (decimal separator ',', thousands separator '.') so that the
+    // OLD culture-sensitive double.TryParse would interpret "20.5" as 205.0, causing this assertion
+    // to fail on unfixed code.  The fixed invariant-culture parse must still yield 20.5.
+    [Fact]
+    public void FailOnFloatThresholdParsesInvariantCulture()
+    {
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+        try
+        {
+            var o = CliArgs.Parse(new[] { "--fail-on", "mi=20.5", "p" }).Options!;
+            Assert.Equal(20.5, o.FailOn["mi"]);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+    }
+
     // A bad --fail-on spec is a usage error -> exit 2.
+    // NaN and Infinity are included: a gate of NaN always evaluates false so the gate can never
+    // trip — a dirty repo would silently exit 0 (issue #6).
     [Theory]
     [InlineData("bogus=5")]   // unknown metric
     [InlineData("cyclomatic")] // no '='
@@ -92,6 +115,8 @@ public class CliArgsTests
     [InlineData("severity=bogus")] // unknown severity level
     [InlineData("severity=")]      // empty level
     [InlineData("severity=warning")] // not on the canonical ladder
+    [InlineData("cyclomatic=NaN")]   // NaN gate can never trip -> usage error
+    [InlineData("cyclomatic=Infinity")] // Infinity is non-finite -> usage error
     public void FailOnRejectsBadSpecs(string spec)
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "--fail-on", spec, "p" }).Status);
 
@@ -102,10 +127,14 @@ public class CliArgsTests
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "p", "--bogus" }).Status);
 
     // A bad numeric value for a valued flag is a usage error -> exit 2.
+    // --top 0 and --top -1 are included: TopN clamps to 0 so the offender table silently renders
+    // empty with no diagnostic — a usage error is cleaner (issue #12).
     [Theory]
     [InlineData("--max-degree", "0")]
     [InlineData("--max-degree", "x")]
     [InlineData("--top", "x")]
+    [InlineData("--top", "0")]   // 0 rows is not a useful table size
+    [InlineData("--top", "-1")]  // negative is obviously invalid
     public void RejectsBadNumerics(string flag, string value)
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { flag, value, "p" }).Status);
 

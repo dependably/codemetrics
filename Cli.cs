@@ -78,10 +78,26 @@ public static class CliArgs
                         Console.Error.WriteLine($"unknown option: '{args[i]}'");
                         return CliStatus.UsageError;
                     }
-                    b.Path ??= args[i];
+                    // Extra positional tokens (beyond the path) are a usage error — a de-dashed gate
+                    // flag (e.g. `fail-on severity=high`) would otherwise be silently dropped,
+                    // configuring no gate and letting a dirty repo exit 0.
+                    if (b.Path is not null)
+                    {
+                        Console.Error.WriteLine($"unexpected argument: '{args[i]}'");
+                        return CliStatus.UsageError;
+                    }
+                    b.Path = args[i];
                     return CliStatus.Ok;
                 }
                 if (++i >= args.Length)
+                {
+                    Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
+                    return CliStatus.UsageError;
+                }
+                // Reject a valued flag that would consume another known flag as its value — e.g.
+                // `--exclude --fail-on …` would swallow `--fail-on` as the glob, silently dropping
+                // the CI gate and letting a dirty repo exit 0.
+                if (args[i].StartsWith("--") && AllKnownFlags.Contains(args[i]))
                 {
                     Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
                     return CliStatus.UsageError;
@@ -96,6 +112,14 @@ public static class CliArgs
     private static readonly HashSet<string> ValuedOptions = new(StringComparer.Ordinal)
         { "--format", "--json", "--top", "--max-degree", "--exclude", "--fail-on", "--config" };
 
+    /// <summary>
+    /// All flag names recognised by the parser (valued and non-valued). Used to detect when a
+    /// valued flag accidentally consumes another flag as its value.
+    /// </summary>
+    private static readonly HashSet<string> AllKnownFlags = new(StringComparer.Ordinal)
+        { "--no-semantic", "--no-dedup", "-h", "--help", "--version",
+          "--format", "--json", "--top", "--max-degree", "--exclude", "--fail-on", "--config" };
+
     private static bool ApplyValued(Builder b, string flag, string value)
     {
         switch (flag)
@@ -109,10 +133,11 @@ public static class CliArgs
                 b.JsonPath = value;
                 return true;
             case "--top":
-                return int.TryParse(value, out b.Top);
+                return int.TryParse(value, out b.Top) && b.Top >= 1;
             case "--max-degree":
                 return int.TryParse(value, out b.MaxDegree) && b.MaxDegree >= 1;
             case "--exclude":
+                if (string.IsNullOrWhiteSpace(value)) return false;
                 b.Exclude.Add(value);
                 return true;
             case "--fail-on":
@@ -192,7 +217,13 @@ public static class CliArgs
         }
 
         if (!FailOnMetrics.Contains(key)) return false;
-        if (!double.TryParse(value, out var number)) return false;
+        // Use InvariantCulture so `mi=20.5` parses correctly on comma-decimal locales (de-DE,
+        // fr-FR, …). Also reject NaN/Infinity — a gate threshold of NaN always evaluates false,
+        // meaning the gate can never trip and a dirty repo silently exits 0.
+        if (!double.TryParse(value, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var number)
+            || !double.IsFinite(number))
+            return false;
         b.FailOn[key] = number;
         return true;
     }

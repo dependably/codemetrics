@@ -7,6 +7,7 @@ namespace CodeMetrics.Tests;
 /// End-to-end tests that drive <see cref="App.Run"/>, exercising the CLI wiring, the console
 /// reporter, and the streaming JSON writer (the previously untested presentation/entry layers).
 /// </summary>
+[Collection("ConsoleRedirect")]
 public class AppTests : IDisposable
 {
     private readonly string _dir;
@@ -369,5 +370,170 @@ public class AppTests : IDisposable
 
         Assert.Equal(0, code);
         Assert.Contains("REPOSITORY SUMMARY", outp);
+    }
+
+    // Issue #7 — Defect A + atomic rename: after Begin writes the opening JSON to .tmp, aborting
+    // (Dispose without Finish) must delete the partial .tmp and leave any pre-existing file at the
+    // final path intact.  Fails on old code because FileMode.Create truncated the final path immediately.
+    [Fact]
+    public void JsonSinkAbortDeletesTmpAndPreservesExistingFile()
+    {
+        var jsonPath = Path.Combine(_dir, "out.json");
+        var tmpPath  = jsonPath + ".tmp";
+
+        // Pre-populate the final path to simulate a previous good run.
+        const string sentinel = """{"was":"here"}""";
+        File.WriteAllText(jsonPath, sentinel);
+
+        // Simulate a crash after Begin (no Finish): the abort Dispose must clean up.
+        var sink = JsonResultStream.ToFile(jsonPath);
+        sink.Begin("0.1.0", "abort-test");
+        sink.Dispose(); // abort path
+
+        Assert.False(File.Exists(tmpPath), "partial .tmp must be deleted on abort");
+        Assert.Equal(sentinel, File.ReadAllText(jsonPath)); // original file must survive
+    }
+
+    // Issue #7 — atomic rename happy path: no .tmp left after a successful run; the final file is valid JSON.
+    [Fact]
+    public void JsonSinkNoTmpAfterSuccessfulFinish()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var jsonPath = Path.Combine(_dir, "out.json");
+        var tmpPath  = jsonPath + ".tmp";
+
+        var (code, _, _) = Run(_dir, "--json", jsonPath);
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(jsonPath));
+        Assert.False(File.Exists(tmpPath), ".tmp must not persist after a successful run (atomic rename)");
+        using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+        Assert.Equal("codemetrics", doc.RootElement.GetProperty("tool").GetString());
+    }
+
+    // Issue #7 — Defect B: Utf8JsonWriter must not leak its pooled buffer. Calling Dispose after
+    // Finish is idempotent and must not throw (verifies the _done guard).
+    [Fact]
+    public void JsonSinkDisposeAfterFinishIsIdempotent()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var jsonPath = Path.Combine(_dir, "idem.json");
+
+        var (code, _, _) = Run(_dir, "--json", jsonPath);
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(jsonPath)); // normal run succeeded
+        // If a second Dispose is triggered (e.g., by a using-block in a library caller) it must be silent.
+        // The App.Run path uses Finish (not a using), so we exercise this via the direct API.
+        var sink = JsonResultStream.ToFile(jsonPath + ".2");
+        sink.Begin("0.1.0", "idempotent-test");
+        sink.Dispose();
+        sink.Dispose(); // second call must not throw
+    }
+
+    // Issue #10C — lcom4/coupling thresholds are evaluated only in the semantic tier, so under
+    // --no-semantic the gate can never fire. Rather than silently exit 0 on a dirty repo (a gate the
+    // operator believes is armed), the combination is rejected as a usage error -> exit 2 (fail loud).
+    [Fact]
+    public void NoSemanticWithLcom4GateReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, err) = Run(_dir, "--no-semantic", "--fail-on", "lcom4=5");
+
+        Assert.Equal(2, code);
+        Assert.Contains("--no-semantic", err);
+    }
+
+    [Fact]
+    public void NoSemanticWithCouplingGateReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, err) = Run(_dir, "--no-semantic", "--fail-on", "coupling=3");
+
+        Assert.Equal(2, code);
+        Assert.Contains("--no-semantic", err);
+    }
+
+    // A syntactic-tier gate (cyclomatic) under --no-semantic is genuinely armed -> not rejected, still fires.
+    [Fact]
+    public void NoSemanticWithSyntacticGateStillFires()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        var (code, _, _) = Run(_dir, "--no-semantic", "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(1, code); // gate armed and breached (BLOCK), not a usage error
+    }
+
+    // Issue #17A — the NAMESPACES table must honor --top like every other section (it previously dumped
+    // every row). With three namespaces and --top 1, only one row shows and a truncation footer appears.
+    private const string ThreeNamespaces = """
+        namespace Alpha { public class A { public void M() { } } }
+        namespace Beta  { public class B { public void M() { } } }
+        namespace Gamma { public class G { public void M() { } } }
+        """;
+
+    [Fact]
+    public void NamespaceTableHonorsTop() // issue #17A
+    {
+        WriteSrc("src.cs", ThreeNamespaces);
+        var (code, outp, _) = Run(_dir, "--top", "1");
+
+        Assert.Equal(0, code);
+        var section = outp[outp.IndexOf("NAMESPACES", StringComparison.Ordinal)..];
+        Assert.Contains("showing top 1 of 3", section);
+    }
+
+    // Issue #16B — tied type rows (all deriving object -> DIT 1) must resolve to a deterministic
+    // Namespace-then-Name ordinal order rather than nondeterministic dictionary order, so JSON/console
+    // diffs are stable in CI. Pins the tie-break contract for the DEPTH OF INHERITANCE table.
+    private const string TiedInheritance = """
+        namespace N
+        {
+            public class Zebra { public void M() { } }
+            public class Apple { public void M() { } }
+            public class Mango { public void M() { } }
+        }
+        """;
+
+    [Fact]
+    public void TypeTableTieBreakIsDeterministicOrdinal() // issue #16B
+    {
+        WriteSrc("src.cs", TiedInheritance);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        var section = Section(outp, "TYPES BY DEPTH OF INHERITANCE", "NAMESPACES");
+        int apple = section.IndexOf("Apple", StringComparison.Ordinal);
+        int mango = section.IndexOf("Mango", StringComparison.Ordinal);
+        int zebra = section.IndexOf("Zebra", StringComparison.Ordinal);
+        Assert.InRange(apple, 0, section.Length);
+        Assert.True(apple < mango && mango < zebra, "tied DIT rows must sort Apple < Mango < Zebra (ordinal)");
+    }
+
+    // Issue #8 — UnauthorizedAccessException from File.OpenRead on a config file must reach the
+    // 'config error:' handler (previously escaped to the generic 'error:' outer guard).
+    // Tests the Unix file-permission path; skipped when running as root or on Windows.
+    [Fact]
+    public void UnreadableConfigEmitsConfigErrorAndReturns2()
+    {
+        if (OperatingSystem.IsWindows()) return;          // chmod approach is Unix-only
+        if (Environment.IsPrivilegedProcess) return;      // root bypasses permissions; skip
+
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var cfgPath = WriteSrc("locked.dependably-check", "{}");
+
+        // Remove all permissions so File.OpenRead throws UnauthorizedAccessException.
+        File.SetUnixFileMode(cfgPath, UnixFileMode.None);
+        try
+        {
+            var (code, _, err) = Run(_dir, "--config", cfgPath);
+            Assert.Equal(2, code);
+            Assert.Contains("config error", err);
+        }
+        finally
+        {
+            // Restore read/write so the temp directory can be deleted in Dispose().
+            File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 }

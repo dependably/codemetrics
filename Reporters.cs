@@ -55,20 +55,23 @@ public static class ConsoleReporter
 
         Table(
             "TYPES BY CLASS COUPLING  (in-repo / total)",
-            result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling), top,
+            result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling)
+                .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
             t => ($"{t.InRepoCoupling}/{t.ClassCoupling}", t.Name, t.Namespace));
 
         Table(
             "TYPES BY LACK OF COHESION (LCOM4)",
-            result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4), top,
+            result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4)
+                .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
             t => (t.Lcom4.ToString(), t.Name, t.Namespace));
 
         Table(
             "TYPES BY DEPTH OF INHERITANCE",
-            result.Types.OrderByDescending(t => t.DepthOfInheritance), top,
+            result.Types.OrderByDescending(t => t.DepthOfInheritance)
+                .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
             t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace));
 
-        NamespaceTable(result.Namespaces);
+        NamespaceTable(result.Namespaces, top);
     }
 
     private static void DiagnosesSection(IReadOnlyList<Diagnosis> diagnoses)
@@ -150,7 +153,7 @@ public static class ConsoleReporter
             Console.WriteLine($"  … showing top {top} of {total} (use --top N)");
     }
 
-    private static void NamespaceTable(IReadOnlyList<NamespaceMetric> namespaces)
+    private static void NamespaceTable(IReadOnlyList<NamespaceMetric> namespaces, int top)
     {
         Line('=');
         Console.WriteLine("NAMESPACES  (A abstractness, I instability, D distance from main sequence)");
@@ -162,11 +165,19 @@ public static class ConsoleReporter
             return;
         }
 
+        // Honor --top like every other table: cap the rows and surface a truncation footer so a large
+        // monorepo doesn't dump hundreds of namespace rows regardless of --top.
+        var shown = namespaces
+            .OrderByDescending(n => n.DistanceFromMainSequence)
+            .ThenBy(n => n.Name, StringComparer.Ordinal)
+            .Take(top)
+            .ToList();
         Console.WriteLine($"  {"Ca",4} {"Ce",4} {"I",5} {"A",5} {"D",5}  namespace");
-        foreach (var n in namespaces.OrderByDescending(n => n.DistanceFromMainSequence))
+        foreach (var n in shown)
             Console.WriteLine(
                 $"  {n.AfferentCoupling,4} {n.EfferentCoupling,4} " +
                 $"{n.Instability,5:0.00} {n.Abstractness,5:0.00} {n.DistanceFromMainSequence,5:0.00}  {n.Name}");
+        TruncationFooter(shown.Count, namespaces.Count, top);
         Console.WriteLine();
     }
 

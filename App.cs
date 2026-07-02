@@ -23,6 +23,12 @@ public static class App
     /// <summary>Exit code for an operational error (bad input path, bad config, or an unexpected exception).</summary>
     private const int OperationalErrorExitCode = 2;
 
+    /// <summary>
+    /// <c>--fail-on</c> metrics evaluated only in the semantic tier; under <c>--no-semantic</c> they are
+    /// inert, so combining them is a usage error rather than a silent no-op gate.
+    /// </summary>
+    private static readonly string[] SemanticOnlyGates = { "lcom4", "coupling" };
+
     public static int Run(string[] args)
     {
         // Top-level guard: an unexpected failure becomes a clear one-line stderr message and exit 2,
@@ -69,10 +75,32 @@ public static class App
         {
             options = ApplyConfig(options);
         }
-        catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
+        catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException
+                                       or IOException or UnauthorizedAccessException)
         {
+            // IOException covers DirectoryNotFoundException and other OS-level read failures;
+            // UnauthorizedAccessException covers permission-denied on the config file.
             Console.Error.WriteLine($"config error: {ex.Message}");
             return OperationalErrorExitCode; // bad/missing config is an operational error
+        }
+
+        // Gate integrity: the lcom4/coupling thresholds are only evaluated in the semantic tier
+        // (RepositoryAnalyzer.CountTypeGateBreaches), so under --no-semantic they can never fire and the
+        // process would exit 0 on a dirty repo — a gate the operator believes is armed. Fail loud: reject
+        // this combination as a usage error (exit 2) rather than silently no-op. Checked here, after
+        // ApplyConfig, so a config-sourced failOn is caught too.
+        if (options.NoSemantic)
+        {
+            var inertGates = SemanticOnlyGates
+                .Where(g => options.FailOn.ContainsKey(g))
+                .ToList();
+            if (inertGates.Count > 0)
+            {
+                Console.Error.WriteLine(
+                    $"usage error: --fail-on {string.Join("/", inertGates)} require(s) the semantic tier " +
+                    "and cannot be evaluated under --no-semantic (the gate would silently never fire)");
+                return UsageErrorExitCode;
+            }
         }
 
         // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full
@@ -81,22 +109,38 @@ public static class App
         if (options.JsonPath is not null) sinks.Add(JsonResultStream.ToFile(options.JsonPath));
         if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
 
-        var report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks, options));
+        // All sinks are opened (Begin called in BuildSink). Wrap Analyze→Finish so that any exception
+        // during analysis triggers the abort path on every sink: writer+stream are disposed and the
+        // partial .tmp file is deleted, leaving no corrupt JSON at the requested output path.
+        AnalysisReport? report = null;
+        int exitCode = 0;
+        bool gated = false;
 
-        // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached. Resolve the exit
-        // code BEFORE finishing the JSON so the envelope's summary.exitCode is the real process code.
-        bool gateConfigured = options.FailOn.Count > 0 || options.FailOnSeverity is not null;
-        bool gated = gateConfigured && report.Meta.GateBreaches > 0;
-        int exitCode = gated ? GateBreachExitCode : 0;
+        try
+        {
+            report = RepositoryAnalyzer.Analyze(options, BuildSink(sinks, options));
 
-        foreach (var s in sinks) s.Finish(report, exitCode);
-        if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
+            // CI gate: exit 1 (the BLOCK signal) when --fail-on thresholds are breached. Resolve the exit
+            // code BEFORE finishing the JSON so the envelope's summary.exitCode is the real process code.
+            bool gateConfigured = options.FailOn.Count > 0 || options.FailOnSeverity is not null;
+            gated = gateConfigured && report.Meta.GateBreaches > 0;
+            exitCode = gated ? GateBreachExitCode : 0;
+
+            foreach (var s in sinks) s.Finish(report, exitCode);
+            if (options.JsonPath is not null) Console.Error.WriteLine($"wrote {options.JsonPath}");
+        }
+        catch
+        {
+            // Abort every sink: disposes writer+stream and deletes the partial .tmp file.
+            foreach (var s in sinks) { try { s.Dispose(); } catch { } }
+            throw;
+        }
 
         if (options.Format == OutputFormat.Human)
-            ConsoleReporter.Write(report, options.Top);
+            ConsoleReporter.Write(report!, options.Top);
 
         if (gated)
-            Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
+            Console.Error.WriteLine($"gate: {report!.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
 
         return exitCode;
     }

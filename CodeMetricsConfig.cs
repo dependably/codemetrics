@@ -124,17 +124,24 @@ public sealed class CodeMetricsConfig
         {
             // The `severity` key gates on diagnosis severity (a ladder string), parsed with the same
             // mapping as the CLI's --fail-on severity=. A later section (codemetrics) overrides common.
+            // A KNOWN key with an invalid value is a loud error (like the CLI's exit 2), not a silent
+            // no-op that disables the gate — mirroring the suite "bad config -> config error" contract.
+            // Only unrecognised keys stay silently ignored.
             if (prop.Name.Equals("severity", StringComparison.OrdinalIgnoreCase))
             {
                 if (prop.Value.ValueKind == JsonValueKind.String
                     && CliArgs.ParseFailOnSeverity(prop.Value.GetString() ?? "") is { } level)
                     severity = level;
+                else
+                    throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
                 continue;
             }
 
             if (!FailOnMetrics.Contains(prop.Name)) continue;
             if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var value))
                 into[prop.Name.ToLowerInvariant()] = value;
+            else
+                throw new InvalidDataException($"invalid failOn value for '{prop.Name}'");
         }
     }
 

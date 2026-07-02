@@ -18,7 +18,11 @@ public static class Halstead
         {
             if (IsOperand(token))
             {
-                operands.Add(token.ValueText);
+                // Key the distinct-operand set by kind-qualified value: token.ValueText strips
+                // literal decoration, so the string "x" and the identifier x, or 1 / '1' / "1",
+                // would otherwise collapse to one operand and shrink the vocabulary. RawKind keeps
+                // operands of different token kinds distinct while still deduping true repeats.
+                operands.Add($"{token.RawKind}:{token.ValueText}");
                 totalOperands++;
             }
             else if (IsOperator(token))

@@ -84,7 +84,7 @@ public static class RepositoryAnalyzer
                     return local;
                 }
 
-                var tree = CSharpSyntaxTree.ParseText(source, path: file);
+                var tree = CSharpSyntaxTree.ParseText(source, path: RelativePath(options.Path, file));
                 ProcessMethods(tree.GetRoot(), tree.FilePath, model: null, local, types: null, methodSink);
                 local.TotalSloc += SourceLines.Sloc(tree.GetRoot());
                 local.FileCount++;
@@ -272,8 +272,12 @@ public static class RepositoryAnalyzer
 
         var typeName = decl.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text
                        ?? "<global>";
-        var nsDecl = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault();
-        var ns = nsDecl?.Name.ToString() ?? "<global>";
+        // Walk every enclosing namespace declaration and join outermost-first so nested-block namespaces
+        // (`namespace A { namespace B { … } }`) yield "A.B" — matching the semantic side's
+        // ContainingNamespace.ToDisplayString(); FirstOrDefault would drop the outer "A" and record "B".
+        var nsSegments = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Select(n => n.Name.ToString()).Reverse().ToList();
+        var ns = nsSegments.Count > 0 ? string.Join(".", nsSegments) : "<global>";
         int line = decl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
         return new MethodMetric(name, typeName, ns, filePath, line, sloc, parameters,
@@ -324,6 +328,44 @@ public static class RepositoryAnalyzer
             CollectReferencedKeys(data, typeNode, model, sym);
             CollectLcom(data, typeNode, model, sym);
         }
+
+        // Register in-repo enum/delegate declarations into the type table (issue #20). These are not
+        // TypeDeclarationSyntax, so the loop above skipped them and the repo boundary (inRepo = the type
+        // keys) never saw them: a class referencing a repo enum counted it in ClassCoupling (it passes the
+        // SpecialType.None filter) but NOT in InRepoCoupling — the actionable number per CLAUDE.md — and
+        // the namespace Ca/Ce graph and typeCount undercounted. We register a lightweight TypeData
+        // carrying only identity/namespace/kind/SLOC. LCOM4/DIT/coupling are meaningless for these kinds,
+        // so they stay at their zero defaults (no LcomMethods, no ReferencedKeys, no base chain walked).
+        foreach (var node in root.DescendantNodes())
+            if (node is EnumDeclarationSyntax or DelegateDeclarationSyntax)
+                RegisterLightweightType(node, model, filePath, types);
+    }
+
+    /// <summary>
+    /// Registers an enum/delegate (or any declaration whose symbol is an <see cref="INamedTypeSymbol"/>)
+    /// into the type table for the repo-boundary/coupling/namespace graph only. Deliberately omits
+    /// LCOM4 members, coupling references, and the inheritance walk — those are meaningless for enums and
+    /// delegates (issue #20).
+    /// </summary>
+    private static void RegisterLightweightType(
+        SyntaxNode node, SemanticModel model, string filePath, Dictionary<string, TypeData> types)
+    {
+        if (model.GetDeclaredSymbol(node) is not INamedTypeSymbol sym) return;
+
+        var key = Key(sym);
+        if (!types.TryGetValue(key, out var data))
+        {
+            data = new TypeData { TypeKey = key };
+            types[key] = data;
+        }
+
+        data.Name = sym.Name;
+        data.Namespace = NamespaceOf(sym);
+        data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
+        if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
+            data.File = filePath;
+        // Own-lines SLOC (already excluded from any enclosing type's SLOC by PopulateDeclFacts).
+        data.Sloc += SourceLines.Sloc(node);
     }
 
     private static void PopulateDeclFacts(TypeData data, INamedTypeSymbol sym, TypeDeclarationSyntax node, string filePath)
@@ -345,7 +387,14 @@ public static class RepositoryAnalyzer
         if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
             data.File = filePath;
 
-        data.Sloc += SourceLines.Sloc(node);
+        // Count this type's own lines only: subtract every directly-nested type-like declaration's span
+        // so a nested type's lines are attributed to the nested type alone, not double-counted here too
+        // (issue #14). Deeper nesting is handled transitively — each level subtracts its direct children.
+        int sloc = SourceLines.Sloc(node);
+        foreach (var member in node.Members)
+            if (member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                sloc -= SourceLines.Sloc(member);
+        data.Sloc += Math.Max(0, sloc);
     }
 
     private static void CollectReferencedKeys(
@@ -365,7 +414,13 @@ public static class RepositoryAnalyzer
             if (key != selfKey) data.ReferencedKeys.Add(key);
         }
 
-        foreach (var child in node.DescendantNodes())
+        // Descend through this type's own members but STOP at any nested type-like declaration
+        // (class/struct/interface/record/enum/delegate). A nested type is its own coupling entry —
+        // walking its whole subtree attributed its references to the enclosing type too, inflating the
+        // outer type's ClassCoupling/InRepoCoupling (issue #14). This mirrors the direct-member scoping
+        // that CollectLcom and Rollup already use, and Visual Studio's nested-type coupling convention.
+        foreach (var child in node.DescendantNodes(
+            n => n == node || (n is not BaseTypeDeclarationSyntax and not DelegateDeclarationSyntax)))
         {
             Consider(model.GetTypeInfo(child).Type);
 
@@ -405,16 +460,23 @@ public static class RepositoryAnalyzer
             foreach (var n in body.DescendantNodes())
             {
                 var target = model.GetSymbolInfo(n).Symbol;
+                // Normalize every accessed member/callee to its OriginalDefinition before comparing the
+                // containing type and before recording the edge. Inside a generic class C<T> a member
+                // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
+                // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
+                // Helper<T>. Without this, member-sharing and self-call edges through generics were
+                // silently dropped, inflating LCOM4 (issue #13). The declared symbols indexed in Lcom4()
+                // are original definitions, so we key edges the same way.
                 switch (target)
                 {
-                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType, self):
-                        entry.Members.Add(f);
+                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType?.OriginalDefinition, self):
+                        entry.Members.Add(f.OriginalDefinition);
                         break;
-                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType, self):
-                        entry.Members.Add(p);
+                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType?.OriginalDefinition, self):
+                        entry.Members.Add(p.OriginalDefinition);
                         break;
-                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType, self):
-                        entry.Calls.Add(callee);
+                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType?.OriginalDefinition, self):
+                        entry.Calls.Add(callee.OriginalDefinition);
                         break;
                 }
             }
@@ -617,7 +679,7 @@ public static class RepositoryAnalyzer
                 continue;
             }
 
-            trees.Add(CSharpSyntaxTree.ParseText(source, path: file));
+            trees.Add(CSharpSyntaxTree.ParseText(source, path: RelativePath(options.Path, file)));
         }
         return (trees, counts);
     }
@@ -637,13 +699,41 @@ public static class RepositoryAnalyzer
         if (!Directory.Exists(path))
             return Array.Empty<string>();
 
-        return Directory.EnumerateFiles(path, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !IsExcluded(f, excludes));
+        // IgnoreInaccessible=true so a single unreadable subdirectory is skipped rather than throwing
+        // mid-iteration and aborting the whole run — consistent with the per-file read-failure resilience.
+        // AttributesToSkip=0 (the constructor default is Hidden|System) so that on Unix, `.cs` sources
+        // living under a dot-prefixed directory (which is Hidden there) are still analyzed rather than
+        // silently vanishing; genuine build/vcs dirs are dropped by IsExcluded, not by the OS hidden bit.
+        // MatchType=Win32 preserves the old SearchOption overload's glob semantics for "*.cs".
+        return Directory.EnumerateFiles(path, "*.cs",
+                new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = 0,
+                    MatchType = MatchType.Win32,
+                })
+            .Where(f => !IsExcluded(f, path, excludes));
     }
 
-    private static bool IsExcluded(string file, IReadOnlyList<string> excludes)
+    /// <summary>
+    /// Repo-relative, forward-slashed form of a discovered file, for portable JSON <c>File</c>/location
+    /// and — crucially — for exclusion and test-context matching that must not reach *above* the analysis
+    /// root. Matching the raw absolute path let an ancestor segment (a checkout under <c>/…/packages/</c>
+    /// or <c>/…/test/</c>) exclude or test-suppress the entire repo. When <paramref name="root"/> is a
+    /// single <c>.cs</c> file the base is its directory, so the result is the bare file name.
+    /// </summary>
+    private static string RelativePath(string root, string file)
     {
-        var p = file.Replace('\\', '/');
+        var baseDir = Directory.Exists(root) ? root : Path.GetDirectoryName(root) ?? root;
+        return Path.GetRelativePath(baseDir, file).Replace('\\', '/');
+    }
+
+    private static bool IsExcluded(string file, string root, IReadOnlyList<string> excludes)
+    {
+        // Match on the path relative to the analysis root (with a leading slash so a top-level `bin/`
+        // still matches the `/bin/` markers) — never the absolute path, whose ancestors are not the repo.
+        var p = "/" + RelativePath(root, file);
         if (DefaultExcludes.Any(p.Contains)) return true;
 
         var name = Path.GetFileName(file);
@@ -771,16 +861,55 @@ public static class RepositoryAnalyzer
         private readonly TopN _byCyclomatic;
         private readonly TopN _byCognitive;
         private readonly TopN _byLowestMi;
-        private readonly TopN _flagged;
+        private readonly TopNComposite<(int Severity, int Magnitude, string File, int Line)> _flagged;
         private readonly IReadOnlyDictionary<string, double> _failOn;
+
+        // Fully-ordered priority for the flagged-diagnoses heap: severity band, then a metric magnitude,
+        // then a file/line tiebreak — so which methods survive the eviction boundary is input-determined,
+        // not a product of Parallel.ForEach scheduling. The heap evicts its minimum, so lower severity /
+        // lower magnitude sort "smaller" (evicted first); the file/line comparison is reversed so the
+        // *higher* file/line is evicted first, keeping the lower one — mirroring Flagged()'s ascending
+        // File/StartLine display tiebreak.
+        private static readonly IComparer<(int Severity, int Magnitude, string File, int Line)> FlaggedOrder =
+            Comparer<(int Severity, int Magnitude, string File, int Line)>.Create((a, b) =>
+            {
+                int c = a.Severity.CompareTo(b.Severity);
+                if (c != 0) return c;
+                c = a.Magnitude.CompareTo(b.Magnitude);
+                if (c != 0) return c;
+                c = string.CompareOrdinal(b.File, a.File);
+                if (c != 0) return c;
+                return b.Line.CompareTo(a.Line);
+            });
+
+        private static (int, int, string, int) FlaggedKey(MethodMetric m)
+            => ((int)FlaggedBand(m), m.Cyclomatic + m.Cognitive, m.File, m.StartLine);
+
+        // The severity component of the retention key must mirror the *flagging power* of
+        // Diagnostics.ShouldFlag / Diagnostics.ForMethod, not just Diagnostics.MethodSeverity —
+        // otherwise a clean-metric but param-heavy method (which ShouldFlag admits via
+        // `m.Parameters >= 7`, and for which ForMethod yields a `long-parameter-list` diagnosis)
+        // scores band None here and is evicted before BuildDiagnoses in any repo with >= max(50,top)
+        // Medium+ methods, silently dropping its finding. Fold in the parameter-implied band so the
+        // method is retained at the band it will actually be diagnosed at. Parameter thresholds and
+        // the >=10/>=7 split MUST stay in lockstep with Diagnostics.ShouldFlag and ForMethod's
+        // long-parameter-list branch (Diagnostics.cs) — keep these in sync so they can't drift.
+        private static Severity FlaggedBand(MethodMetric m)
+        {
+            var paramBand = m.Parameters >= 10 ? Severity.Medium
+                : m.Parameters >= 7 ? Severity.Low
+                : Severity.None;
+            var metricBand = Diagnostics.MethodSeverity(m);
+            return metricBand >= paramBand ? metricBand : paramBand;
+        }
 
         public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
         {
             _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
             _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
             _byLowestMi = new TopN(top, m => m.MaintainabilityIndex, largest: false);
-            // Candidate pool for method-level diagnoses — keep the worst few dozen by severity band.
-            _flagged = new TopN(Math.Max(50, top), m => (double)Diagnostics.MethodSeverity(m), largest: true);
+            // Candidate pool for method-level diagnoses — keep the worst few dozen by composite priority.
+            _flagged = new TopNComposite<(int, int, string, int)>(Math.Max(50, top), FlaggedKey, FlaggedOrder);
             _failOn = failOn;
         }
 
@@ -795,7 +924,7 @@ public static class RepositoryAnalyzer
             _byCyclomatic.Add(m);
             _byCognitive.Add(m);
             _byLowestMi.Add(m);
-            if (Diagnostics.MethodSeverity(m) >= Severity.Medium) _flagged.Add(m);
+            if (Diagnostics.ShouldFlag(m)) _flagged.Add(m);
             EvalGate(m);
         }
 
@@ -881,6 +1010,35 @@ public static class RepositoryAnalyzer
             // Min-heap on a signed priority: for "largest" we evict the smallest; for "smallest" we
             // negate so the heap's minimum is the largest value, and evict that.
             _pq.Enqueue(m, _largest ? _key(m) : -_key(m));
+            if (_pq.Count > _cap) _pq.Dequeue();
+        }
+
+        public IEnumerable<MethodMetric> Items => _pq.UnorderedItems.Select(x => x.Element);
+    }
+
+    /// <summary>
+    /// Bounded top-N heap keyed on a fully-ordered composite priority. Unlike <see cref="TopN"/> (a single
+    /// <see cref="double"/> band), the composite comparer breaks ties so the *kept set* is input-determined,
+    /// not dependent on <c>Parallel.ForEach</c> insertion/merge order at the eviction boundary.
+    /// </summary>
+    private sealed class TopNComposite<TKey>
+    {
+        private readonly int _cap;
+        private readonly Func<MethodMetric, TKey> _key;
+        private readonly PriorityQueue<MethodMetric, TKey> _pq;
+
+        /// <param name="comparer">Orders priorities so the heap's minimum is the element evicted first.</param>
+        public TopNComposite(int cap, Func<MethodMetric, TKey> key, IComparer<TKey> comparer)
+        {
+            _cap = Math.Max(0, cap);
+            _key = key;
+            _pq = new PriorityQueue<MethodMetric, TKey>(comparer);
+        }
+
+        public void Add(MethodMetric m)
+        {
+            if (_cap == 0) return;
+            _pq.Enqueue(m, _key(m));
             if (_pq.Count > _cap) _pq.Dequeue();
         }
 

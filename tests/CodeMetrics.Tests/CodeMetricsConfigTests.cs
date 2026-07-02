@@ -59,10 +59,56 @@ public class CodeMetricsConfigTests : IDisposable
     }
 
     [Fact]
-    public void IgnoresUnknownFailOnSeverity()
+    public void InvalidFailOnSeverityThrows()
     {
+        // The `severity` key is a KNOWN key: a non-ladder value ("bogus") is a loud error (routed to
+        // `config error:` / exit 2 by App.cs), not a silent no-op that disables the gate. This is the
+        // former IgnoresUnknownFailOnSeverity test, whose silent-ignore expectation is intentionally
+        // reversed by ticket #11 to match the CLI's `--fail-on severity=bogus` exit 2.
         var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "bogus" } } }""");
-        Assert.Null(CodeMetricsConfig.Load(path, _dir).FailOnSeverity);
+        Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+    }
+
+    [Fact]
+    public void FailOnSeverityMediumThrows()
+    {
+        // "medium" is a plausible misspelling: the ladder band is spelled "moderate", so "medium"
+        // used to silently disable the severity gate. It is now a loud InvalidDataException.
+        var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "medium" } } }""");
+        var ex = Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+        Assert.Contains("severity", ex.Message);
+    }
+
+    [Fact]
+    public void ValidFailOnSeverityModerateLoads()
+    {
+        // The correctly-spelled ladder band loads fine (Severity.Medium is the "moderate" rung).
+        var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "moderate", "cyclomatic": 25 } } }""");
+        var cfg = CodeMetricsConfig.Load(path, _dir);
+        Assert.Equal(Severity.Medium, cfg.FailOnSeverity);
+        Assert.Equal(25, cfg.FailOn["cyclomatic"]);
+    }
+
+    [Fact]
+    public void StringMetricThresholdThrows()
+    {
+        // A KNOWN metric key whose value is a JSON string ("25") instead of a number used to be
+        // silently dropped, disabling the threshold. It is now a loud InvalidDataException.
+        var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "cyclomatic": "25" } } }""");
+        var ex = Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+        Assert.Contains("cyclomatic", ex.Message);
+    }
+
+    [Fact]
+    public void UnknownFailOnKeyWithBadValueStillIgnored()
+    {
+        // Tolerance preserved: an UNRECOGNISED failOn key stays silently ignored even with a
+        // non-numeric value — only KNOWN keys with invalid values become errors.
+        var path = Write(".dependably-check",
+            """{ "codemetrics": { "failOn": { "bogus": "not-a-number", "cognitive": 30 } } }""");
+        var cfg = CodeMetricsConfig.Load(path, _dir);
+        Assert.False(cfg.FailOn.ContainsKey("bogus"));
+        Assert.Equal(30, cfg.FailOn["cognitive"]);
     }
 
     [Fact]

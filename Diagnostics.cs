@@ -69,6 +69,16 @@ public static class Diagnostics
     public static Severity MethodSeverity(MethodMetric m)
         => Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex), Nesting(m.MaxNesting));
 
+    /// <summary>
+    /// Cheap admission pre-screen mirroring <see cref="ForMethod"/>'s gate: a method is worth running
+    /// the full rules engine on if any per-metric band reaches Medium, OR if it has a long parameter
+    /// list. The parameter count is *not* one of <see cref="MethodSeverity"/>'s dimensions, so a
+    /// clean-metric method with many parameters would otherwise never be flagged and its
+    /// <c>long-parameter-list</c> diagnosis would never be emitted. Keep this in sync with ForMethod.
+    /// </summary>
+    public static bool ShouldFlag(MethodMetric m)
+        => MethodSeverity(m) >= Severity.Medium || m.Parameters >= 7;
+
     public static Severity Max(params Severity[] severities)
     {
         var worst = Severity.None;
@@ -79,6 +89,10 @@ public static class Diagnostics
     // ---- Test-code detection: test classes legitimately have many independent methods (high LCOM4)
     // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
 
+    // NOTE: <paramref name="file"/> must be the path *relative to the analysis root* (as stored in
+    // MethodMetric.File / TypeMetric.File). Matching an absolute path let an ancestor segment above the
+    // root (a checkout under "/home/runner/test/…") classify the whole repo as test code and silently
+    // suppress every diagnosis — see RepositoryAnalyzer.RelativePath.
     public static bool IsTestContext(string file, string ns, string typeName)
     {
         if (IsTestNamespace(ns)
@@ -114,9 +128,15 @@ public static class Diagnostics
         // reads as a lookup, not a control-flow maze. Divert it here so cyclomatic *alone* can't
         // raise a HIGH "complex method" / "unmaintainable hotspot" false alarm — the cognitive
         // metric already says it is easy to follow. (MI < 30 still notes it as merely large.)
+        // EXCEPT when maintainability is in the *Critical* band (MI < 10): at that point the method
+        // is genuinely unmaintainable regardless of its flat shape, so we do NOT absorb it here and
+        // let it fall through to complex-hotspot (which will rate it Critical). The >= 10 floor is
+        // exactly the Maintainability Critical-band edge, so dispatch-table swallows every
+        // non-Critical-MI switch and nothing more.
         if (Cyclomatic(m.Cyclomatic) >= Severity.High
             && Cognitive(m.Cognitive) < Severity.Medium
-            && Nesting(m.MaxNesting) < Severity.Medium)
+            && Nesting(m.MaxNesting) < Severity.Medium
+            && m.MaintainabilityIndex >= 10)
             return new Diagnosis("dispatch-table", "Large dispatch table",
                 m.MaintainabilityIndex < 30 ? Severity.Medium : Severity.Low, subject, loc,
                 $"cyclomatic {m.Cyclomatic} but cognitive {m.Cognitive} — flat switch/branch table, not a control-flow hotspot");
@@ -126,6 +146,17 @@ public static class Diagnostics
             return new Diagnosis("complex-hotspot", "Unmaintainable hotspot",
                 Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex)),
                 subject, loc,
+                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
+
+        // General "complex method" — evaluated BEFORE the deep-nesting / long-parameter-list labels
+        // so a High/Critical-band method reports its true severity instead of being masked by a
+        // sub-High specific label (deep-nesting on a nesting-4 method scores only Medium; a long
+        // parameter list only Low/Medium). Those specific labels remain reachable below for methods
+        // whose overall band is < High. The dispatch-table diversion above still wins for a flat
+        // high-cyclomatic switch, so this does not re-inflate the case MR !6 deliberately quieted.
+        var band = MethodSeverity(m);
+        if (band >= Severity.High)
+            return new Diagnosis("complex-method", "Complex method", band, subject, loc,
                 $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
 
         if (m.MaxNesting >= 4)
@@ -138,11 +169,6 @@ public static class Diagnostics
                 m.Parameters >= 10 ? Severity.Medium : Severity.Low, subject, loc,
                 $"{m.Parameters} parameters — consider a parameter object");
 
-        var band = MethodSeverity(m);
-        if (band >= Severity.High)
-            return new Diagnosis("complex-method", "Complex method", band, subject, loc,
-                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
-
         return null;
     }
 
@@ -152,22 +178,34 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         var loc = System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* is internally incohesive *and* non-trivial in size.
-        if (t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8)
+        // God class: depends on much *and* is internally incohesive *and* actually does a lot of
+        // work. The WMC floor is what distinguishes a god class from a composition root / DI
+        // registration façade — those also have high coupling and (by construction) high LCOM4,
+        // but their methods are trivial (e.g. a `*StartupExtensions` with WMC 9 across 9 methods).
+        var isGodClass = t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8 && t.WeightedMethods >= 20;
+        if (isGodClass)
             yield return new Diagnosis("god-class", "God class",
                 t.InRepoCoupling >= 30 || t.Lcom4 >= 6 ? Severity.High : Severity.Medium,
                 t.Name, loc,
                 $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
 
-        // Fragile base class: complex and widely inherited — changes ripple to subclasses.
-        else if (t.NumberOfChildren >= 3 && t.WeightedMethods >= 20)
+        // Fragile base class: complex and widely inherited — changes ripple to subclasses. This
+        // measures an ORTHOGONAL axis (inheritance fan-out) from god-class/low-cohesion (cohesion)
+        // and carries a distinct remediation, so it co-fires independently — a type can be both a
+        // god class and a fragile base and deserves both conclusions.
+        if (t.NumberOfChildren >= 3 && t.WeightedMethods >= 20)
             yield return new Diagnosis("fragile-base", "Fragile base class",
                 t.NumberOfChildren >= 6 ? Severity.High : Severity.Medium,
                 t.Name, loc,
                 $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
 
-        // Low cohesion on its own (when not already flagged as a god class).
-        else if (t.Lcom4 >= 8)
+        // Low cohesion on its own (when not already flagged as a god class — both key off LCOM4, so
+        // low-cohesion stays suppressed behind god-class to avoid a redundant conclusion). LCOM4
+        // measures methods sharing instance fields, so it is only meaningful for a class that *has*
+        // state and does real work: a stateless static helper (FieldCount 0 — e.g. BlobKeys,
+        // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
+        // problem. Require instance state and a non-trivial WMC before calling it incohesive.
+        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
                 $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");
