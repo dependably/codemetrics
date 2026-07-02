@@ -646,7 +646,7 @@ public class AnalyzerTests
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
         // Pre-fix code counted explicit IFieldSymbol members only -> Handler was 0. Fixed: 2 injected deps.
         Assert.Equal(2, TypeNamed(r, "Handler").FieldCount);
-        Assert.Equal(3, TypeNamed(r, "Mixed").FieldCount);   // 1 primary-ctor param + 1 explicit field
+        Assert.Equal(3, TypeNamed(r, "Mixed").FieldCount);   // 2 primary-ctor params + 1 explicit field
         Assert.Equal(0, TypeNamed(r, "Utility").FieldCount); // stateless static utility stays 0
         Assert.Equal(0, TypeNamed(r, "Point").FieldCount);   // positional record params excluded by design
     }
