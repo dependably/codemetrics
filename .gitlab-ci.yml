@@ -52,7 +52,7 @@ variables:
   cache:
     key:
       files:
-        - CodeMetrics.csproj
+        - src/CodeMetrics/CodeMetrics.csproj
         - tests/CodeMetrics.Tests/CodeMetrics.Tests.csproj
     paths:
       - .nuget/packages/
@@ -71,7 +71,7 @@ format:
   <<: *dotnet_cache
   allow_failure: true
   script:
-    - dotnet format CodeMetrics.csproj --verify-no-changes
+    - dotnet format src/CodeMetrics/CodeMetrics.csproj --verify-no-changes
 
 secret-scan:
   stage: test
@@ -141,7 +141,7 @@ pack:
   stage: pack
   <<: *dotnet_cache
   script:
-    - dotnet pack CodeMetrics.csproj -c Release -o artifacts
+    - dotnet pack src/CodeMetrics/CodeMetrics.csproj -c Release -o artifacts
   artifacts:
     paths:
       - artifacts/*.nupkg
@@ -151,10 +151,10 @@ sbom:
   stage: sbom
   <<: *dotnet_cache
   script:
-    - dotnet restore CodeMetrics.csproj --locked-mode
+    - dotnet restore src/CodeMetrics/CodeMetrics.csproj --locked-mode
     - dotnet tool install --global CycloneDX
     - export PATH="$PATH:$HOME/.dotnet/tools"
-    - dotnet CycloneDX CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6
+    - dotnet CycloneDX src/CodeMetrics/CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6
   artifacts:
     paths:
       - sbom.json

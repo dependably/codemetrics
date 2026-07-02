@@ -1,6 +1,8 @@
 <Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CodeMetrics/CodeMetrics.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/CodeMetrics.Tests/CodeMetrics.Tests.csproj" />
   </Folder>
-  <Project Path="CodeMetrics.csproj" />
 </Solution>

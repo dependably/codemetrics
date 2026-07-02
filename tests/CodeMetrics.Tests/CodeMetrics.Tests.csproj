@@ -24,7 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../CodeMetrics.csproj" />
+    <ProjectReference Include="../../src/CodeMetrics/CodeMetrics.csproj" />
   </ItemGroup>
 
 </Project>
