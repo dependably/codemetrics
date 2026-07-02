@@ -200,14 +200,37 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         var loc = System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* is internally incohesive *and* actually does a lot of
-        // work. The WMC floor is what distinguishes a god class from a composition root / DI
-        // registration façade — those also have high coupling and (by construction) high LCOM4,
-        // but their methods are trivial (e.g. a `*StartupExtensions` with WMC 9 across 9 methods).
-        var isGodClass = t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8 && t.WeightedMethods >= 20;
+        // God class: depends on much *and* actually does a lot of work — and is EITHER internally
+        // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
+        //
+        //   * FieldCount >= 1 — LCOM4 and coupling are meaningless for stateless code (they are high
+        //     by construction), so a class with no instance state is never a god class regardless of
+        //     its numbers. Without this guard, DI/startup façades and static-validator controllers
+        //     tripped the rule on dependably-community: `ServiceCollectionExtensions` (FieldCount 0,
+        //     coupling 68, LCOM4 6, WMC 29 — env-var/URL branching in wiring methods pushed WMC past
+        //     the composition-root floor) and `TrustAnchorController` (FieldCount 0, coupling 15,
+        //     LCOM4 8, WMC 31 — 9 `private static` per-ecosystem validators that never touch instance
+        //     fields). This mirrors the identical guard the low-cohesion rule already carries.
+        //   * InRepoCoupling >= 15 && MethodCount >= 8 — it depends on a lot and has enough surface to
+        //     split.
+        //
+        // Arm 1 (incohesive) — the WMC>=20 floor distinguishes a real god class from a trivial
+        // composition root (a `*StartupExtensions` with WMC 9 across 9 methods) that would otherwise
+        // pass on high coupling + by-construction high LCOM4. Requires LCOM4 >= 3.
+        //
+        // Arm 2 (oversized) — a single shared field (logger/repo) can union every method into 1–2
+        // LCOM4 clusters, welding a genuinely huge multi-responsibility controller below the LCOM4>=3
+        // gate. `MavenController` (WMC 180 — the highest in the repo, above OciController 169 and
+        // CargoController 150) escaped Arm 1 with LCOM4=2 while its structurally identical siblings
+        // Cargo/Rpm/Oci were all flagged. So a very high WMC (>= 150) stands in for incohesion: at
+        // that size the class is doing too much irrespective of field-sharing. The floor is set high
+        // enough to catch only the Maven/Oci/Cargo-class monsters and add no new FPs on the
+        // dependably-community set (mid-size controllers like Org WMC 95 / Auth WMC 82 stay below it).
+        var isGodClass = t.FieldCount >= 1 && t.InRepoCoupling >= 15 && t.MethodCount >= 8
+            && ((t.Lcom4 >= 3 && t.WeightedMethods >= 20) || t.WeightedMethods >= 150);
         if (isGodClass)
             yield return new Diagnosis("god-class", "God class",
-                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 ? Severity.High : Severity.Medium,
+                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 || t.WeightedMethods >= 150 ? Severity.High : Severity.Medium,
                 t.Name, loc,
                 $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
 

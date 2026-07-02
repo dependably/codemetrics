@@ -32,17 +32,61 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassRequiresCouplingCohesionAndSize()
     {
-        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
-        // Below any one threshold -> not a god class.
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
+        // Genuine god class (CargoController/RpmController shape): instance state + high coupling +
+        // incohesion + real work. fieldCount >= 1 is now required (Fix A).
+        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+        // Below any one threshold -> not a god class (fieldCount held at 1 so the *named* threshold
+        // is the only thing failing).
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void GodClassRequiresInstanceState()
+    {
+        // Fix A: FALSE POSITIVE guard. A stateless/static class (FieldCount 0) with high coupling,
+        // high LCOM4 and past the WMC>=20 floor is NOT a god class — LCOM4/coupling are meaningless
+        // for stateless code. Models `ServiceCollectionExtensions` (coupling 68, LCOM4 6, 8 methods,
+        // WMC 29) and `TrustAnchorController` (coupling 15, LCOM4 8, 13 methods, WMC 31), both
+        // FieldCount 0. Also must not be relabeled low-cohesion.
+        var svc = Diagnostics.ForType(Type(name: "ServiceCollectionExtensions", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(svc, d => d.Kind == "god-class");
+        Assert.DoesNotContain(svc, d => d.Kind == "low-cohesion");
+        var trust = Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(trust, d => d.Kind == "god-class");
+        Assert.DoesNotContain(trust, d => d.Kind == "low-cohesion");
+        // The same class WITH instance state is a genuine god class again.
+        Assert.Contains(Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 2)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void GodClassFlaggedForOversizedControllerDespiteLowLcom4()
+    {
+        // Fix B: FALSE NEGATIVE. `MavenController` shape — WMC 180 (highest in the repo), 28 methods,
+        // in-repo coupling 46, but LCOM4=2 because a shared logger/repo field welds every method into
+        // 2 clusters. The LCOM4>=3 arm misses it; the WMC>=150 oversized arm catches it. High severity.
+        var ds = Diagnostics.ForType(Type(name: "MavenController", inRepo: 46, lcom: 2, methodCount: 28, wmc: 180, fieldCount: 4)).ToList();
+        var god = Assert.Single(ds, d => d.Kind == "god-class");
+        Assert.Equal(Severity.High, god.Severity);
+        // Only ONE god-class diagnosis even though a class could satisfy both arms (no double-fire).
+        Assert.Single(Diagnostics.ForType(Type(name: "OciController", inRepo: 46, lcom: 8, methodCount: 28, wmc: 169, fieldCount: 4)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void MidSizeControllerBelowOversizedFloorNotFlaggedByWmcArm()
+    {
+        // Fix B calibration: a mid-size controller welded to LCOM4 2 by a shared field but with WMC
+        // below the 150 oversized floor (Org WMC 95 / Auth WMC 82 shape) is deliberately NOT caught
+        // by the WMC arm — chosen conservatively to add no new FPs. (It still fails the LCOM4 arm.)
+        Assert.DoesNotContain(Diagnostics.ForType(Type(name: "OrgController", inRepo: 30, lcom: 2, methodCount: 20, wmc: 95, fieldCount: 4)), d => d.Kind == "god-class");
     }
 
     [Fact]
     public void GodClassNotFlaggedForTrivialCompositionRoot()
     {
         // High coupling + high LCOM4 but trivial WMC = a DI registration / composition façade,
-        // not a god class. It must not be relabeled as low-cohesion either.
+        // not a god class. It must not be relabeled as low-cohesion either. WMC 9 is below both the
+        // Arm-1 (>=20) and Arm-2 (>=150) floors.
         var ds = Diagnostics.ForType(Type(inRepo: 62, lcom: 9, methodCount: 9, wmc: 9, fieldCount: 2)).ToList();
         Assert.DoesNotContain(ds, d => d.Kind == "god-class");
         Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
@@ -150,9 +194,9 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassAndFragileBaseCoFire()
     {
-        // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30) AND a fragile
-        // base (6 children, WMC 30) must yield both diagnoses — they measure different risks.
-        var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6)).ToList();
+        // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30, instance state)
+        // AND a fragile base (6 children, WMC 30) must yield both diagnoses — different risks.
+        var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6, fieldCount: 2)).ToList();
         Assert.Contains(ds, d => d.Kind == "god-class");
         Assert.Contains(ds, d => d.Kind == "fragile-base");
     }
