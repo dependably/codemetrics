@@ -203,14 +203,18 @@ public static class Diagnostics
         // God class: depends on much *and* actually does a lot of work — and is EITHER internally
         // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
         //
-        //   * FieldCount >= 1 — LCOM4 and coupling are meaningless for stateless code (they are high
-        //     by construction), so a class with no instance state is never a god class regardless of
-        //     its numbers. Without this guard, DI/startup façades and static-validator controllers
-        //     tripped the rule on dependably-community: `ServiceCollectionExtensions` (FieldCount 0,
-        //     coupling 68, LCOM4 6, WMC 29 — env-var/URL branching in wiring methods pushed WMC past
-        //     the composition-root floor) and `TrustAnchorController` (FieldCount 0, coupling 15,
-        //     LCOM4 8, WMC 31 — 9 `private static` per-ecosystem validators that never touch instance
-        //     fields). This mirrors the identical guard the low-cohesion rule already carries.
+        //   * FieldCount >= 1 — LCOM4 and coupling are meaningless for genuinely stateless code (they are
+        //     high by construction), so a class with no INSTANCE state is never a god class regardless of
+        //     its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
+        //     params (RepositoryAnalyzer), so a stateless façade reports FieldCount 0. Without this guard,
+        //     pure DI/startup façades tripped the rule on dependably-community: `ServiceCollectionExtensions`
+        //     (FieldCount 0, coupling 68, LCOM4 6, WMC 29 — env-var/URL branching in wiring methods pushed
+        //     WMC past the composition-root floor) and `AuthStartupExtensions` (a static class whose only
+        //     fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
+        //     stateless classes: a controller carrying injected DI fields (e.g. `TrustAnchorController`,
+        //     which has instance dependency fields) has FieldCount >= 1 and is NOT excluded by it — if it
+        //     also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
+        //     identical guard the low-cohesion rule already carries.
         //   * InRepoCoupling >= 15 && MethodCount >= 8 — it depends on a lot and has enough surface to
         //     split.
         //
@@ -262,8 +266,12 @@ public static class Diagnostics
         // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
         // 4 — high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
         // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
-        // firing. InterfaceCount counts DIRECTLY-declared interfaces (RepositoryAnalyzer: sym.Interfaces),
-        // so a deep inheritance chain does not inflate it.
+        // firing. InterfaceCount counts DIRECTLY-declared interfaces plus a +1 correction for an error-type
+        // base under the reference-free compilation (RepositoryAnalyzer: sym.Interfaces + error-type
+        // sym.BaseType) — because Roslyn binds the first unresolved base-list entry as the base CLASS, the
+        // six-interface stores report InterfaceCount 6 (not 5) and a genuine 4-external-interface adapter
+        // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
+        // inflate it (a resolved base type is not an error type).
         const int InterfaceAdapterFloor = 4;
         if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
             && t.InterfaceCount < InterfaceAdapterFloor)

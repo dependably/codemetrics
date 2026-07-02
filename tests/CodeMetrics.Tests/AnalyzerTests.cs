@@ -737,4 +737,128 @@ public class AnalyzerTests
         Assert.Equal(0, init.InterfaceCount);
         Assert.Contains(plain.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "SchemaInitializer");
     }
+
+    // ---- Issue #24 follow-up (partial-type primary-ctor FieldCount): both partial declarations of one type
+    // in ONE file are processed by the SAME thread, so PopulateDeclFacts runs twice on the same TypeData.
+    // The pre-fix `data.FieldCount = fieldCount` was last-write-wins: with the primary-ctor partial declared
+    // FIRST, the second (plain) partial clobbered the count back to 0, re-opening the #24 false negative for
+    // partial primary-ctor classes. Fixed with Math.Max. Fails on pre-fix code (reports 0). ----
+    [Fact]
+    public void PartialClassPrimaryConstructorFieldCountSurvivesSameThreadDeclarations() // issue #24 follow-up
+    {
+        const string src = """
+            namespace N;
+            public interface IDep { }
+            // The partial carrying the primary ctor is declared FIRST...
+            public partial class Split(IDep a, IDep b)
+            {
+                public void UseA() { var _ = a; }
+            }
+            // ...and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
+            public partial class Split
+            {
+                public void UseB() { var _ = b; }
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["split.cs"] = src });
+        Assert.Equal(2, TypeNamed(r, "Split").FieldCount); // pre-fix: 0 (second partial clobbered the count)
+    }
+
+    // ---- Issue #24/#25 follow-up (const/static fields are not instance state): FieldCount must count only
+    // instance, non-const/non-static fields (plus primary-ctor params). A `private const int` creates no
+    // shared state between instance methods, so counting it defeated the `FieldCount >= 1` stateless guard —
+    // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`) stayed
+    // flagged god-class. Fails on pre-fix code (FieldCount 4 -> flagged). ----
+    [Fact]
+    public void ConstAndStaticFieldsDoNotCountTowardFieldCount() // issue #24/#25 follow-up
+    {
+        const string src = """
+            namespace N;
+            internal static class AuthStartupExtensions
+            {
+                private const int A = 1;
+                private const int B = 2;
+                private static int _cache = 0;
+                public static int Sum() => A + B + _cache;
+            }
+            public class Stateful
+            {
+                private const int K = 3;      // const: not counted
+                private readonly int _dep;    // instance: counted
+                public Stateful(int d) { _dep = d; }
+                public int Use() => _dep + K;
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        Assert.Equal(0, TypeNamed(r, "AuthStartupExtensions").FieldCount); // pre-fix: 3 (2 const + 1 static)
+        Assert.Equal(1, TypeNamed(r, "Stateful").FieldCount);              // only the instance field
+    }
+
+    [Fact]
+    public void StaticClassWithConstFieldsNotFlaggedGodClassEndToEnd() // issue #24/#25 follow-up
+    {
+        // AuthStartupExtensions category: an internal static class whose only fields are `private const int`,
+        // wearing the full god-class coupling/size shape. Pre-fix, FieldCount counted the const fields (>= 1),
+        // so the stateless guard passed and it was flagged god-class. Fixed: const/static don't count -> 0.
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        for (var i = 0; i < 20; i++) sb.AppendLine($"public interface I{i} {{ int Do(int a); }}");
+        sb.AppendLine("internal static class AuthStartupExtensions");
+        sb.AppendLine("{");
+        sb.AppendLine("  private const int Retry = 3;");
+        sb.AppendLine("  private const int Timeout = 30;");
+        sb.AppendLine("  private const int Max = 100;");
+        sb.AppendLine("  private const int Min = 1;");
+        for (var m = 0; m < 10; m++)
+            sb.AppendLine($"  public static int M{m}(I{m} da, I{m + 10} db, int a) {{ if (a > 0) a++; if (a > 1) a--; return da.Do(a) + db.Do(a); }}");
+        sb.AppendLine("}");
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["s.cs"] = sb.ToString() });
+        var t = TypeNamed(r, "AuthStartupExtensions");
+        Assert.Equal(0, t.FieldCount); // pre-fix: 4 (const fields counted -> guard defeated)
+        Assert.True(t.InRepoCoupling >= 15, $"precondition: coupling, was {t.InRepoCoupling}");
+        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "god-class" && d.Subject == "AuthStartupExtensions");
+    }
+
+    // ---- Issue #25 follow-up (error-type base +1): under the reference-free compilation Roslyn binds the
+    // FIRST unresolved base-list entry as the base CLASS (error-type BaseType), NOT an interface — so a class
+    // implementing N unresolved external interfaces reports sym.Interfaces.Length == N-1. The +1 error-type-
+    // base correction restores the true count. Fails on pre-fix code (reports N-1). ----
+    [Fact]
+    public void InterfaceCountIncludesErrorTypeBaseForUnresolvedExternalInterfaces() // issue #25 follow-up
+    {
+        // Six UNRESOLVED store interfaces (none defined in source): sym.Interfaces == 5, +1 error-type base = 6.
+        const string sixStore = """
+            namespace N;
+            public class DependablyUserStore
+                : IUserStore, IUserPasswordStore, IUserEmailStore,
+                  IUserTwoFactorStore, IUserAuthenticatorKeyStore, IUserSecurityStampStore
+            {
+                private int _f;
+                public int Seed() => _f;
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["store.cs"] = sixStore });
+        Assert.Equal(6, TypeNamed(r, "DependablyUserStore").InterfaceCount); // pre-fix: 5
+    }
+
+    [Fact]
+    public void LowCohesionExemptsFourExternalInterfaceAdapterEndToEnd() // issue #25 follow-up
+    {
+        // Four UNRESOLVED external interfaces -> sym.Interfaces 3 + error-type base 1 = InterfaceCount 4,
+        // hitting InterfaceAdapterFloor. Pre-fix this read 3 (below the floor) and was wrongly flagged
+        // low-cohesion despite being a mandated multi-contract adapter. Fixed: exempted.
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        sb.AppendLine("public class ExternalAdapter : IExtA, IExtB, IExtC, IExtD");
+        sb.AppendLine("{");
+        sb.AppendLine("  private int _f;                  // instance state so FieldCount >= 1");
+        sb.AppendLine("  public int Seed() => _f;");
+        for (var i = 0; i < 22; i++) sb.AppendLine($"  public int M{i}(int a) => a + {i};");
+        sb.AppendLine("}");
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["a.cs"] = sb.ToString() });
+        var t = TypeNamed(r, "ExternalAdapter");
+        Assert.Equal(4, t.InterfaceCount); // pre-fix: 3 (error-type base bound as class, not counted)
+        Assert.True(t.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {t.Lcom4}");
+        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "ExternalAdapter");
+    }
 }

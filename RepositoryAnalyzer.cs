@@ -375,8 +375,14 @@ public static class RepositoryAnalyzer
         data.Namespace = NamespaceOf(sym);
         data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
         data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
-        // Explicit instance/static fields...
-        int fieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
+        // Explicit INSTANCE, NON-CONST fields only. A const or static field is not per-instance state and
+        // creates no shared state between instance methods, so it can neither raise LCOM4 nor make a class a
+        // god class — counting it defeats the `FieldCount >= 1` stateless guard (issue #24/#25 follow-up):
+        // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`)
+        // would otherwise report FieldCount 4 and stay flagged, exactly the stateless startup-façade
+        // category the guard exists to exclude.
+        int fieldCount = sym.GetMembers().OfType<IFieldSymbol>()
+            .Count(f => !f.IsImplicitlyDeclared && !f.IsStatic && !f.IsConst);
         // ...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
         // backing fields) but surface only as IsImplicitlyDeclared symbols the field count above filters
         // out. A DI-injection primary ctor (`class Handler(IDep dep, ...)`) is exactly the stateful shape
@@ -388,16 +394,29 @@ public static class RepositoryAnalyzer
         // records aren't god-class candidates — so only class/struct primary ctors count as captured state.
         if (node is ClassDeclarationSyntax or StructDeclarationSyntax && node.ParameterList is { } primaryCtor)
             fieldCount += primaryCtor.Parameters.Count;
-        // Set-once across partials: a primary ctor can be declared on only one partial declaration, so the
-        // max-merge in TypeData.Merge adopts this from whichever partial carries it.
-        data.FieldCount = fieldCount;
+        // Max-merge (NOT last-write-wins): a primary ctor can be declared on only one partial declaration,
+        // and when two partials of one type land on the SAME thread (always true for partials in ONE file)
+        // PopulateDeclFacts runs twice on this same TypeData — a plain assignment would let the non-primary-
+        // ctor partial's lower count clobber the primary-ctor count. The cross-thread max-merge in
+        // TypeData.Merge handles the multi-file case; this handles the same-thread case.
+        data.FieldCount = Math.Max(data.FieldCount, fieldCount);
 
         // Directly-declared interfaces only (sym.Interfaces, this type's own base list) — NOT the transitive
         // sym.AllInterfaces, which would fold in every base-interface a listed interface extends and every
         // interface a base class implements, over-counting the "adapter shape". Error-type interfaces
         // (unresolved framework contracts under the reference-free compilation) are counted on purpose: the
         // whole point is a type mandated to implement many *external* framework interfaces (issue #25).
-        data.InterfaceCount = sym.Interfaces.Length;
+        //
+        // +1 for an error-type BaseType: under the reference-free compilation Roslyn binds the FIRST
+        // unresolved entry in a class's base list as the base CLASS (an error-type sym.BaseType), NOT an
+        // interface — so a class implementing N unresolved external interfaces reports sym.Interfaces.Length
+        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore, ... (6 unresolved)` would
+        // report InterfaceCount 5, and a genuine 4-external-interface adapter would report 3 — below the
+        // InterfaceAdapterFloor (4), defeating the #25 exemption. A class deriving from an unresolved base
+        // class is indistinguishable from one implementing an unresolved interface here, and erring toward
+        // exemption (many external framework contracts) matches the rule's intent, so count the error-type
+        // base toward the interface count.
+        data.InterfaceCount = sym.Interfaces.Length + (sym.BaseType is { TypeKind: TypeKind.Error } ? 1 : 0);
 
         int dit = 0;
         for (var bt = sym.BaseType; bt is not null; bt = bt.BaseType) dit++;

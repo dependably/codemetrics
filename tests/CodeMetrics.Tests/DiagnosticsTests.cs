@@ -51,18 +51,21 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassRequiresInstanceState()
     {
-        // Fix A: FALSE POSITIVE guard. A stateless/static class (FieldCount 0) with high coupling,
+        // Fix A: FALSE POSITIVE guard. A genuinely stateless class (FieldCount 0) with high coupling,
         // high LCOM4 and past the WMC>=20 floor is NOT a god class — LCOM4/coupling are meaningless
-        // for stateless code. Models `ServiceCollectionExtensions` (coupling 68, LCOM4 6, 8 methods,
-        // WMC 29) and `TrustAnchorController` (coupling 15, LCOM4 8, 13 methods, WMC 31), both
-        // FieldCount 0. Also must not be relabeled low-cohesion.
+        // for stateless code. Models a stateless façade shape (`ServiceCollectionExtensions` coupling 68,
+        // LCOM4 6, 8 methods, WMC 29; `AuthStartupExtensions`, a static class whose only fields are
+        // `private const int` -> FieldCount 0). A class that DOES carry instance state (e.g. a controller
+        // with injected DI fields such as `TrustAnchorController`) has FieldCount >= 1 and is NOT excluded
+        // by the guard — the fieldCount:2 case below shows it firing again. Also must not be relabeled
+        // low-cohesion.
         var svc = Diagnostics.ForType(Type(name: "ServiceCollectionExtensions", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
         Assert.DoesNotContain(svc, d => d.Kind == "god-class");
         Assert.DoesNotContain(svc, d => d.Kind == "low-cohesion");
-        var trust = Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
-        Assert.DoesNotContain(trust, d => d.Kind == "god-class");
-        Assert.DoesNotContain(trust, d => d.Kind == "low-cohesion");
-        // The same class WITH instance state is a genuine god class again.
+        var startup = Diagnostics.ForType(Type(name: "AuthStartupExtensions", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(startup, d => d.Kind == "god-class");
+        Assert.DoesNotContain(startup, d => d.Kind == "low-cohesion");
+        // A class WITH instance state (DI fields) is a genuine god class again — the guard does not exclude it.
         Assert.Contains(Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 2)), d => d.Kind == "god-class");
     }
 
