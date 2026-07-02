@@ -40,7 +40,7 @@ public class DiagnosticsTests
     public void GodClassRequiresCouplingCohesionAndSize()
     {
         // Genuine god class (CargoController/RpmController shape): instance state + high coupling +
-        // incohesion + real work. fieldCount >= 1 is now required (Fix A).
+        // incohesion + real work. fieldCount >= 1 is now required.
         Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
         // Below any one threshold -> not a god class (fieldCount held at 1 so the *named* threshold
         // is the only thing failing).
@@ -51,28 +51,28 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassRequiresInstanceState()
     {
-        // Fix A: FALSE POSITIVE guard. A genuinely stateless class (FieldCount 0) with high coupling,
-        // high LCOM4 and past the WMC>=20 floor is NOT a god class — LCOM4/coupling are meaningless
-        // for stateless code. Models a stateless façade shape (`ServiceCollectionExtensions` coupling 68,
-        // LCOM4 6, 8 methods, WMC 29; `AuthStartupExtensions`, a static class whose only fields are
+        // FALSE POSITIVE guard. A genuinely stateless class (FieldCount 0) with high coupling,
+        // high LCOM4 and past the WMC>=20 floor is NOT a god class - LCOM4/coupling are meaningless
+        // for stateless code. Models a stateless facade shape (`ServiceRegistration` coupling 68,
+        // LCOM4 6, 8 methods, WMC 29; `StartupExtensions`, a static class whose only fields are
         // `private const int` -> FieldCount 0). A class that DOES carry instance state (e.g. a controller
         // with injected DI fields such as `TrustAnchorController`) has FieldCount >= 1 and is NOT excluded
-        // by the guard — the fieldCount:2 case below shows it firing again. Also must not be relabeled
+        // by the guard - the fieldCount:2 case below shows it firing again. Also must not be relabeled
         // low-cohesion.
-        var svc = Diagnostics.ForType(Type(name: "ServiceCollectionExtensions", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
+        var svc = Diagnostics.ForType(Type(name: "ServiceRegistration", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
         Assert.DoesNotContain(svc, d => d.Kind == "god-class");
         Assert.DoesNotContain(svc, d => d.Kind == "low-cohesion");
-        var startup = Diagnostics.ForType(Type(name: "AuthStartupExtensions", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
+        var startup = Diagnostics.ForType(Type(name: "StartupExtensions", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
         Assert.DoesNotContain(startup, d => d.Kind == "god-class");
         Assert.DoesNotContain(startup, d => d.Kind == "low-cohesion");
-        // A class WITH instance state (DI fields) is a genuine god class again — the guard does not exclude it.
+        // A class WITH instance state (DI fields) is a genuine god class again - the guard does not exclude it.
         Assert.Contains(Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 2)), d => d.Kind == "god-class");
     }
 
     [Fact]
     public void GodClassFlaggedForOversizedControllerDespiteLowLcom4()
     {
-        // Fix B: FALSE NEGATIVE. `MavenController` shape — WMC 180 (highest in the repo), 28 methods,
+        // FALSE NEGATIVE. `MavenController` shape - WMC 180 (highest in the repo), 28 methods,
         // in-repo coupling 46, but LCOM4=2 because a shared logger/repo field welds every method into
         // 2 clusters. The LCOM4>=3 arm misses it; the WMC>=150 oversized arm catches it. High severity.
         var ds = Diagnostics.ForType(Type(name: "MavenController", inRepo: 46, lcom: 2, methodCount: 28, wmc: 180, fieldCount: 4)).ToList();
@@ -85,16 +85,16 @@ public class DiagnosticsTests
     [Fact]
     public void MidSizeControllerBelowOversizedFloorNotFlaggedByWmcArm()
     {
-        // Fix B calibration: a mid-size controller welded to LCOM4 2 by a shared field but with WMC
+        // calibration: a mid-size controller welded to LCOM4 2 by a shared field but with WMC
         // below the 150 oversized floor (Org WMC 95 / Auth WMC 82 shape) is deliberately NOT caught
-        // by the WMC arm — chosen conservatively to add no new FPs. (It still fails the LCOM4 arm.)
+        // by the WMC arm - chosen conservatively to add no new FPs. (It still fails the LCOM4 arm.)
         Assert.DoesNotContain(Diagnostics.ForType(Type(name: "OrgController", inRepo: 30, lcom: 2, methodCount: 20, wmc: 95, fieldCount: 4)), d => d.Kind == "god-class");
     }
 
     [Fact]
     public void GodClassNotFlaggedForTrivialCompositionRoot()
     {
-        // High coupling + high LCOM4 but trivial WMC = a DI registration / composition façade,
+        // High coupling + high LCOM4 but trivial WMC = a DI registration / composition facade,
         // not a god class. It must not be relabeled as low-cohesion either. WMC 9 is below both the
         // Arm-1 (>=20) and Arm-2 (>=150) floors.
         var ds = Diagnostics.ForType(Type(inRepo: 62, lcom: 9, methodCount: 9, wmc: 9, fieldCount: 2)).ToList();
@@ -118,7 +118,7 @@ public class DiagnosticsTests
     [Fact]
     public void FlatDispatchTableIsNotAHotspot()
     {
-        // High cyclomatic but cognitively trivial (a big switch) and shallow — a dispatch table,
+        // High cyclomatic but cognitively trivial (a big switch) and shallow - a dispatch table,
         // not a complex method. Cyclomatic alone must not raise a HIGH false alarm.
         var d = Diagnostics.ForMethod(Method(cyclomatic: 32, cognitive: 1, mi: 50));
         Assert.NotNull(d);
@@ -130,7 +130,7 @@ public class DiagnosticsTests
     public void DeeplyNestedMethod()
         => Assert.Equal("deep-nesting", Diagnostics.ForMethod(Method(nesting: 4))!.Kind);
 
-    // ---- Precedence (#2): the general complex-method band must not be masked by the sub-High
+    // ---- Precedence: the general complex-method band must not be masked by the sub-High
     // specific labels, and must not re-inflate a flat dispatch table. ----
 
     [Fact]
@@ -147,7 +147,7 @@ public class DiagnosticsTests
     public void ShouldFlagAdmitsCleanMetricManyParamMethod()
     {
         // The _flagged pre-screen (RepositoryAnalyzer) must admit a param-heavy clean-metric method
-        // even though MethodSeverity ignores parameter count — else ForMethod never runs on it.
+        // even though MethodSeverity ignores parameter count - else ForMethod never runs on it.
         Assert.True(Diagnostics.ShouldFlag(Method(parameters: 7)));
         Assert.False(Diagnostics.ShouldFlag(Method(parameters: 6, cyclomatic: 3, cognitive: 2, mi: 90)));
         Assert.True(Diagnostics.ShouldFlag(Method(cyclomatic: 15))); // Medium band still admitted
@@ -167,7 +167,7 @@ public class DiagnosticsTests
     [Fact]
     public void CriticalBandDeeplyNestedMethodIsComplexMethodNotDeepNesting()
     {
-        // Enrichment case from #2: cyclomatic 55 (Critical), cognitive 20 (Medium — so no
+        // Enrichment case: cyclomatic 55 (Critical), cognitive 20 (Medium - so no
         // dispatch-table diversion), MI 45 (so no complex-hotspot), nesting 4. Its true band is
         // Critical; it must report complex-method at Critical, not deep-nesting at Medium.
         var d = Diagnostics.ForMethod(Method(cyclomatic: 55, cognitive: 20, mi: 45, nesting: 4));
@@ -176,7 +176,7 @@ public class DiagnosticsTests
         Assert.Equal(Severity.Critical, d.Severity);
     }
 
-    // ---- #4: dispatch-table must not absorb a Critical-MI method. ----
+    // ---- dispatch-table must not absorb a Critical-MI method. ----
 
     [Fact]
     public void LowMiLargeSwitchReachesComplexHotspotNotDispatchTable()
@@ -199,19 +199,19 @@ public class DiagnosticsTests
         Assert.Equal("dispatch-table", d!.Kind);
     }
 
-    // ---- #5: fragile-base co-fires with god-class (orthogonal axes). ----
+    // ---- fragile-base co-fires with god-class (orthogonal axes). ----
 
     [Fact]
     public void GodClassAndFragileBaseCoFire()
     {
         // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30, instance state)
-        // AND a fragile base (6 children, WMC 30) must yield both diagnoses — different risks.
+        // AND a fragile base (6 children, WMC 30) must yield both diagnoses - different risks.
         var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6, fieldCount: 2)).ToList();
         Assert.Contains(ds, d => d.Kind == "god-class");
         Assert.Contains(ds, d => d.Kind == "fragile-base");
     }
 
-    // ---- Low cohesion, and the framework interface-adapter exemption (issue #25). ----
+    // ---- Low cohesion, and the framework interface-adapter exemption. ----
 
     [Fact]
     public void LowCohesionFiresForGenuineIncohesiveClass()
@@ -226,11 +226,11 @@ public class DiagnosticsTests
     [Fact]
     public void LowCohesionExemptsManyInterfaceFrameworkAdapter()
     {
-        // FALSE POSITIVE guard (issue #25). `DependablyUserStore` / `SystemAdminUserStore` shape: LCOM4
+        // FALSE POSITIVE guard. `AppUserStore` / `AdminUserStore` shape: LCOM4
         // 24 inflated by ~20 interface-mandated one-liners on the `user` parameter, but the type
         // *directly* implements 6 ASP.NET Identity store interfaces. `UserManager<TUser>` requires ONE
         // store implementing them all, so "consider splitting" is not actionable -> not flagged.
-        var ds = Diagnostics.ForType(Type(name: "DependablyUserStore",
+        var ds = Diagnostics.ForType(Type(name: "AppUserStore",
             lcom: 24, fieldCount: 1, wmc: 24, methodCount: 24, inRepo: 8, interfaceCount: 6)).ToList();
         Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
     }
@@ -263,7 +263,7 @@ public class DiagnosticsTests
         Assert.Null(Diagnostics.ForMethod(Method(type: "FooTests", cyclomatic: 30, mi: 25)));
     }
 
-    // ---- Zone-of-pain (architectural-rigidity), issue #26. ----
+    // ---- Zone-of-pain (architectural-rigidity). ----
 
     [Fact]
     public void ZoneOfPainFiresForLargeConcreteWidelyDependedNamespace()

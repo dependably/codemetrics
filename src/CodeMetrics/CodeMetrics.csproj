@@ -29,18 +29,12 @@
     <PackageProjectUrl>https://github.com/dependably/codemetrics</PackageProjectUrl>
   </PropertyGroup>
 
-  <!-- The test project lives under tests/; keep its sources out of this (root-globbed) project. -->
-  <ItemGroup>
-    <Compile Remove="tests/**/*.cs" />
-    <None Remove="tests/**/*" />
-  </ItemGroup>
-
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.11.0" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="../../README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
 </Project>

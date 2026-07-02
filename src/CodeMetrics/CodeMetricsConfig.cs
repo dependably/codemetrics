@@ -8,8 +8,8 @@ namespace CodeMetrics;
 /// overriding the former). Recognised keys:
 /// <code>
 /// { "codemetrics": {
-///     "failOn":  { "severity": "high", "cyclomatic": 25, "cognitive": 30, "nesting": 5, "lcom4": 4, "coupling": 20, "mi": 20 },
-///     "exclude": ["**/Generated/**", "Migrations"]
+/// "failOn": { "severity": "high", "cyclomatic": 25, "cognitive": 30, "nesting": 5, "lcom4": 4, "coupling": 20, "mi": 20 },
+/// "exclude": ["**/Generated/**", "Migrations"]
 /// } }
 /// </code>
 /// The <c>failOn.severity</c> key gates on interpreted-diagnosis severity (the same ladder the CLI
@@ -32,7 +32,7 @@ public sealed class CodeMetricsConfig
         FailOnSeverity = failOnSeverity;
     }
 
-    /// <summary>Metric thresholds (metric name → value), validated against the known metrics.</summary>
+    /// <summary>Metric thresholds (metric name -> value), validated against the known metrics.</summary>
     public IReadOnlyDictionary<string, double> FailOn { get; }
 
     /// <summary>Severity gate from <c>failOn.severity</c> (trip on any diagnosis at-or-above), or null.</summary>
@@ -125,7 +125,7 @@ public sealed class CodeMetricsConfig
             // The `severity` key gates on diagnosis severity (a ladder string), parsed with the same
             // mapping as the CLI's --fail-on severity=. A later section (codemetrics) overrides common.
             // A KNOWN key with an invalid value is a loud error (like the CLI's exit 2), not a silent
-            // no-op that disables the gate — mirroring the suite "bad config -> config error" contract.
+            // no-op that disables the gate - mirroring the suite "bad config -> config error" contract.
             // Only unrecognised keys stay silently ignored.
             if (prop.Name.Equals("severity", StringComparison.OrdinalIgnoreCase))
                 severity = ReadFailOnSeverity(prop);

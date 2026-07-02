@@ -5,10 +5,10 @@ Thanks for your interest in improving codemetrics. Contributions are welcome.
 ## Build
 
 ```
-dotnet build
+dotnet build CodeMetrics.slnx
 ```
 
-Both projects target **net10.0**.
+Both projects multi-target **net8.0;net10.0**.
 
 ## Run the tests
 
@@ -31,7 +31,7 @@ CLI parsing, config loading, and end-to-end analyzer behavior.
 The metrics are pinned by golden-value tests on purpose. **When you change a
 metric, update the matching golden value in its test and say why** in the commit
 message (and the pull request). A metric change with no corresponding test
-update — or with an unexplained one — will not be accepted. Where a reference
+update - or with an unexplained one - will not be accepted. Where a reference
 implementation exists, cross-check the new value against it (cognitive
 complexity against SonarQube; depth of inheritance and class coupling against
 Visual Studio).

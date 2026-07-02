@@ -1,7 +1,7 @@
 namespace CodeMetrics;
 
 // S109 (magic numbers): the literals here are fixed table column widths / padding for console layout
-// — presentation constants, not domain logic (CLAUDE.md: "Reporters.cs is presentation-only").
+// presentation constants, not domain logic (ARCHITECTURE.md: "Reporters.cs is presentation-only").
 #pragma warning disable S109
 
 public static class ConsoleReporter
@@ -144,13 +144,13 @@ public static class ConsoleReporter
     }
 
     /// <summary>
-    /// Emits a visible "… showing top N of M (use --top N)" line whenever a table displays fewer rows
-    /// than its category total — so truncation is never silent (the SUMMARY counts the full population).
+    /// Emits a visible "... showing top N of M (use --top N)" line whenever a table displays fewer rows
+    /// than its category total - so truncation is never silent (the SUMMARY counts the full population).
     /// </summary>
     private static void TruncationFooter(int shown, int total, int top)
     {
         if (shown < total)
-            Console.WriteLine($"  … showing top {top} of {total} (use --top N)");
+            Console.WriteLine($"  ... showing top {top} of {total} (use --top N)");
     }
 
     private static void NamespaceTable(IReadOnlyList<NamespaceMetric> namespaces, int top)

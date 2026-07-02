@@ -9,9 +9,9 @@ namespace CodeMetrics;
 /// <see cref="Utf8JsonWriter"/>. The document is:
 /// <code>
 /// { tool, toolVersion, schemaVersion, target,
-///   extra: { metrics: { Methods[], Types[], Namespaces[], Summary }, Meta },
-///   summary: { scanned, findings, bySeverity, exitCode },
-///   findings: [ ... ] }
+/// extra: { metrics: { Methods[], Types[], Namespaces[], Summary }, Meta },
+/// summary: { scanned, findings, bySeverity, exitCode },
+/// findings: [... ] }
 /// </code>
 /// Per-method metric records are streamed into <c>extra.metrics.Methods</c> as the analyzer produces
 /// them (the full method list is never materialized); the bounded sections, the summary, and the
@@ -107,7 +107,7 @@ internal sealed class JsonResultStream : IDisposable
             if (_ownsStream) _stream.Dispose();
         }
 
-        // Atomic rename: the .tmp file is fully closed before it replaces the requested path.
+        // Atomic rename: the.tmp file is fully closed before it replaces the requested path.
         // If this point is reached (no exception above), the JSON is complete and parseable.
         if (_tmpPath is not null && _finalPath is not null)
             File.Move(_tmpPath, _finalPath, overwrite: true);
@@ -192,7 +192,7 @@ internal sealed class JsonResultStream : IDisposable
 
     /// <summary>
     /// Resolves a diagnosis' <c>location</c> from its <see cref="Diagnosis.Location"/> string.
-    /// Namespace-scoped diagnoses (architectural-rigidity) are not file-scoped → file/line null.
+    /// Namespace-scoped diagnoses (architectural-rigidity) are not file-scoped -> file/line null.
     /// File-scoped diagnoses carry "<c>file.cs</c>" (type) or "<c>file.cs:line</c>" (method).
     /// </summary>
     private static (string? File, int? Line) ResolveLocation(Diagnosis d)

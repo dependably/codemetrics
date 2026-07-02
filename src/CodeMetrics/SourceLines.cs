@@ -18,7 +18,7 @@ public static class SourceLines
         {
             var raw = text.ToString(text.Lines[i].Span);
             // Strip line (//) and block (/* */) comments, carrying block state across lines, so
-            // comment-only lines — including interior/continuation lines of a multi-line /* */ —
+            // comment-only lines - including interior/continuation lines of a multi-line /* */ -
             // are not counted as code.
             var line = StripComments(raw, ref inBlockComment).Trim();
             if (line.Length == 0) continue;

@@ -116,7 +116,7 @@ public class DiagnosticsExtraTests
 
     [Fact]
     public void HighSeverityGodClass()
-        // fieldCount >= 1 is now required for the god-class rule (Fix A / #24): LCOM4 and coupling
+        // fieldCount >= 1 is now required for the god-class rule (/): LCOM4 and coupling
         // are meaningless for stateless code, so a genuine god class must have instance state.
         => Assert.Equal(Severity.High,
             Diagnostics.ForType(Type(inRepo: 30, lcom: 6, methodCount: 10, wmc: 30, fieldCount: 2)).First(d => d.Kind == "god-class").Severity);

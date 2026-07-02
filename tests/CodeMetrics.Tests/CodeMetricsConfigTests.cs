@@ -64,7 +64,7 @@ public class CodeMetricsConfigTests : IDisposable
         // The `severity` key is a KNOWN key: a non-ladder value ("bogus") is a loud error (routed to
         // `config error:` / exit 2 by App.cs), not a silent no-op that disables the gate. This is the
         // former IgnoresUnknownFailOnSeverity test, whose silent-ignore expectation is intentionally
-        // reversed by ticket #11 to match the CLI's `--fail-on severity=bogus` exit 2.
+        // reversed by to match the CLI's `--fail-on severity=bogus` exit 2.
         var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "bogus" } } }""");
         Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
     }
@@ -103,7 +103,7 @@ public class CodeMetricsConfigTests : IDisposable
     public void UnknownFailOnKeyWithBadValueStillIgnored()
     {
         // Tolerance preserved: an UNRECOGNISED failOn key stays silently ignored even with a
-        // non-numeric value — only KNOWN keys with invalid values become errors.
+        // non-numeric value - only KNOWN keys with invalid values become errors.
         var path = Write(".dependably-check",
             """{ "codemetrics": { "failOn": { "bogus": "not-a-number", "cognitive": 30 } } }""");
         var cfg = CodeMetricsConfig.Load(path, _dir);
@@ -133,7 +133,7 @@ public class CodeMetricsConfigTests : IDisposable
     [Fact]
     public void NoFileFoundReturnsEmpty()
     {
-        // A fresh temp dir tree with no .dependably-check and no .git above it within the temp root.
+        // A fresh temp dir tree with no.dependably-check and no.git above it within the temp root.
         var sub = Path.Combine(_dir, "a", "b");
         Directory.CreateDirectory(sub);
         File.WriteAllText(Path.Combine(_dir, ".git"), ""); // repo boundary at _dir

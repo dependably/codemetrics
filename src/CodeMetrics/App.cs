@@ -7,9 +7,9 @@ namespace CodeMetrics;
 /// The command-line entry point, factored out of the top-level <c>Program.cs</c> so it can be driven
 /// from tests. Returns the process exit code per the suite-wide convention:
 /// <list type="bullet">
-///   <item><description><c>0</c> — ran OK, nothing actionable (clean), or <c>--help</c>/<c>--version</c>.</description></item>
-///   <item><description><c>1</c> — ran OK but a <c>--fail-on</c> gate was breached (the CI/hook BLOCK signal).</description></item>
-///   <item><description><c>2</c> — usage error (bad flag/arg) or operational error (bad path, bad config, unexpected exception).</description></item>
+/// <item><description><c>0</c> - ran OK, nothing actionable (clean), or <c>--help</c>/<c>--version</c>.</description></item>
+/// <item><description><c>1</c> - ran OK but a <c>--fail-on</c> gate was breached (the CI/hook BLOCK signal).</description></item>
+/// <item><description><c>2</c> - usage error (bad flag/arg) or operational error (bad path, bad config, unexpected exception).</description></item>
 /// </list>
 /// </summary>
 public static class App
@@ -57,7 +57,7 @@ public static class App
             return OperationalErrorExitCode; // bad input path is an operational error
         }
 
-        // Shared .dependably-check config, discovered from the analysis target up to the repo root.
+        // Shared `.dependably-check` config, discovered from the analysis target up to the repo root.
         // CLI options win: --fail-on overrides a config threshold for the same metric; --exclude adds
         // to the config's globs.
         try
@@ -117,7 +117,7 @@ public static class App
     /// <summary>
     /// Gate integrity: the lcom4/coupling thresholds are only evaluated in the semantic tier
     /// (RepositoryAnalyzer.CountTypeGateBreaches), so under --no-semantic they can never fire and the
-    /// process would exit 0 on a dirty repo — a gate the operator believes is armed. Returns the usage
+    /// process would exit 0 on a dirty repo - a gate the operator believes is armed. Returns the usage
     /// error code for that inert combination (checked after ApplyConfig, so a config-sourced failOn is
     /// caught too), or null when the configuration is sound.
     /// </summary>
@@ -137,7 +137,7 @@ public static class App
     }
 
     /// <summary>
-    /// Runs the analysis, resolves the exit code (gate breach → 1) BEFORE finishing the JSON so the
+    /// Runs the analysis, resolves the exit code (gate breach -> 1) BEFORE finishing the JSON so the
     /// envelope's summary.exitCode is the real process code, and finishes every sink. Any exception
     /// during analysis aborts every sink (disposing writer+stream and deleting the partial .tmp file so
     /// no corrupt JSON is left at the requested output path) and rethrows to the top-level guard.

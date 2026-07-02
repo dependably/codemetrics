@@ -1,25 +1,20 @@
-# CI/CD pipeline for codemetrics (.NET global tool) — part of the Dependably suite.
-# Adapted from the nuget-check pipeline; keep the suite pipelines in sync.
+# GitLab CI: build, test, pack, SBOM, publish to the private feed, and mirror to the public
+# GitHub repo whose workflow (.github/workflows/ci.yml) runs community CI + release.
 #
-# NOTE: the GitLab project exists (origin = github.com/dependably/codemetrics).
-# Before the publish/mirror jobs run you still need to create github.com/dependably/codemetrics
-# (for mirror-to-github) and set the CI/CD variables listed below.
-#
-# Flow:  test  →  pack  →  sbom  →  sbom-publish  →  publish (manual, default branch only)
-#                                                 ↘  mirror-to-github (manual, default branch only)
+# Flow:  test  ->  pack  ->  sbom  ->  sbom-publish  ->  publish (manual, default branch only)
+#        test  ->  pack  ->  sbom  ->  mirror-to-github (manual, default branch only)
 #
 #   test            build + xUnit tests (tests/CodeMetrics.Tests), format (advisory),
 #                   secret + SAST + Sonar scans
 #   pack            `dotnet pack` the .nupkg tool, kept as a job artifact
 #   sbom            CycloneDX SBOM (every pipeline), kept as an artifact
 #   sbom-publish    upload the SBOM to Dependency-Track (default branch, if configured)
-#   publish         manual gate → private NuGet feed
-#   mirror-to-github  manual gate → public GitHub mirror
+#   publish         manual gate -> private NuGet feed
+#   mirror-to-github  manual gate -> public GitHub mirror
 #
 # Required CI/CD variables ("Protected" + "Masked"):
 #   REGISTRY_URL, REGISTRY_KEY, dependencyTrack_url, dependencyTrack_token,
 #   SNYK_TOKEN, SONAR_HOST_URL, SONAR_TOKEN, SONAR_PROJECT_KEY, GITHUB_TOKEN
-#   (see nuget-check for details)
 
 workflow:
   rules:
@@ -52,7 +47,7 @@ variables:
   cache:
     key:
       files:
-        - CodeMetrics.csproj
+        - src/CodeMetrics/CodeMetrics.csproj
         - tests/CodeMetrics.Tests/CodeMetrics.Tests.csproj
     paths:
       - .nuget/packages/
@@ -71,7 +66,7 @@ format:
   <<: *dotnet_cache
   allow_failure: true
   script:
-    - dotnet format CodeMetrics.csproj --verify-no-changes
+    - dotnet format src/CodeMetrics/CodeMetrics.csproj --verify-no-changes
 
 secret-scan:
   stage: test
@@ -84,7 +79,7 @@ secret-scan:
     - |
       BEFORE="${CI_COMMIT_BEFORE_SHA}"
       if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-        echo "No usable base commit (first push / force-push) — scanning full history"
+        echo "No usable base commit (first push / force-push) - scanning full history"
         trufflehog git file://. --only-verified --fail
       else
         trufflehog git file://. --since-commit "$BEFORE" --only-verified --fail
@@ -102,8 +97,8 @@ snyk-code:
     - snyk code test --severity-threshold=high
 
 # Advisory, default-branch only, only when the project key + token are set.
-# The token is passed explicitly via /d:sonar.token — the SONAR_TOKEN env var alone is
-# NOT honored by the scanner's begin step against the suite's SonarQube 9.9 server
+# The token is passed explicitly via /d:sonar.token - the SONAR_TOKEN env var alone is
+# NOT honored by the scanner's begin step against a SonarQube server
 # ("Authentication with the server has failed"). Safe in the trace: GitLab echoes the
 # literal $SONAR_TOKEN, never the expanded value. SONAR_TOKEN must be masked; set
 # SONAR_PROJECT_KEY to the project's key on $SONAR_HOST_URL.
@@ -141,7 +136,7 @@ pack:
   stage: pack
   <<: *dotnet_cache
   script:
-    - dotnet pack CodeMetrics.csproj -c Release -o artifacts
+    - dotnet pack src/CodeMetrics/CodeMetrics.csproj -c Release -o artifacts
   artifacts:
     paths:
       - artifacts/*.nupkg
@@ -151,10 +146,10 @@ sbom:
   stage: sbom
   <<: *dotnet_cache
   script:
-    - dotnet restore CodeMetrics.csproj --locked-mode
+    - dotnet restore src/CodeMetrics/CodeMetrics.csproj --locked-mode
     - dotnet tool install --global CycloneDX
     - export PATH="$PATH:$HOME/.dotnet/tools"
-    - dotnet CycloneDX CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6
+    - dotnet CycloneDX src/CodeMetrics/CodeMetrics.csproj -o . -fn sbom.json -F Json -spv 1.6
   artifacts:
     paths:
       - sbom.json
@@ -192,7 +187,7 @@ sbom-publish:
         --form-string "projectVersion=$VERSION" \
         -F "bom=@sbom.json")
       case "$status" in
-        200) echo "✓ SBOM uploaded";;
+        200) echo "OK: SBOM uploaded";;
         *) echo "SBOM upload failed (HTTP $status):" >&2; cat /tmp/bom.out >&2; exit 1;;
       esac
 
@@ -217,7 +212,6 @@ publish:
     - echo "Publishing $PKG to $FEED"
     - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_KEY" --skip-duplicate
 
-# TODO(suite): create github.com/dependably/codemetrics before first use.
 mirror-to-github:
   stage: mirror
   interruptible: false
