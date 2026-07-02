@@ -90,9 +90,16 @@ public static class Diagnostics
     /// clean-metric method with many parameters would otherwise never be flagged and its
     /// <c>long-parameter-list</c> diagnosis would never be emitted.
     /// Parameter thresholds are owned by <see cref="ParameterBand"/>; update there, not here.
+    /// Test-context methods are rejected up front: <see cref="ForMethod"/> already returns null for
+    /// them (test classes legitimately have high complexity), so admitting them would only let complex
+    /// test methods occupy slots in the bounded flagged heap and evict a real production finding before
+    /// it is diagnosed. Gating here is diagnosis-preserving — every method excluded here would have
+    /// yielded no diagnosis anyway — while it frees the pool for production offenders.
+    /// <c>m.File</c> is repo-relative, matching what <see cref="IsTestContext"/> expects.
     /// </summary>
     public static bool ShouldFlag(MethodMetric m)
-        => MethodSeverity(m) >= Severity.Medium || ParameterBand(m.Parameters) >= Severity.Low;
+        => !IsTestContext(m.File, m.Namespace, m.Type)
+           && (MethodSeverity(m) >= Severity.Medium || ParameterBand(m.Parameters) >= Severity.Low);
 
     public static Severity Max(params Severity[] severities)
     {
