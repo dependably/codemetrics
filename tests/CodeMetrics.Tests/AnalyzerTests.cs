@@ -331,4 +331,67 @@ public class AnalyzerTests
         // Golden: 3 (Painter + Color + Notify). OLD undercounted at 1 (Painter only).
         Assert.Equal(3, n.TypeCount);
     }
+
+    // Issue #17C: nested-block namespaces. The method side must join every enclosing namespace segment
+    // (outermost-first) so it agrees with the semantic type side; FirstOrDefault() recorded only "B".
+    private const string NestedBlockNamespace = """
+        namespace A
+        {
+            namespace B
+            {
+                public class C
+                {
+                    public void M() { }
+                }
+            }
+        }
+        """;
+
+    [Fact]
+    public void NestedBlockNamespaceMethodMatchesType() // issue #17C
+    {
+        var seen = new List<MethodMetric>();
+        var gate = new object();
+        var r = TestSupport.Analyze(
+            new Dictionary<string, string> { ["src.cs"] = NestedBlockNamespace },
+            sink: m => { lock (gate) seen.Add(m); });
+
+        var method = seen.Single(m => m.Name == "M");
+        var type = r.Types.Single(t => t.Name == "C");
+        // OLD: method.Namespace == "B" (only the innermost segment) while the type yielded "A.B".
+        Assert.Equal("A.B", method.Namespace);
+        Assert.Equal(type.Namespace, method.Namespace);
+    }
+
+    // Issue #15: one unreadable subdirectory must not abort the whole run. With IgnoreInaccessible=false
+    // (the old SearchOption overload) EnumerateFiles threw UnauthorizedAccessException mid-iteration and
+    // killed the run; the fix skips the inaccessible directory and still analyzes the readable files.
+    // Unix file-permission path; skipped on Windows and when running as root (root bypasses permissions).
+    [Fact]
+    public void UnreadableSubdirectoryDoesNotAbortRun() // issue #15
+    {
+        if (OperatingSystem.IsWindows()) return;
+        if (Environment.IsPrivilegedProcess) return;
+
+        var dir = Path.Combine(Path.GetTempPath(), "cm-inacc-" + Guid.NewGuid().ToString("N"));
+        var locked = Path.Combine(dir, "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(dir, "keep.cs"),
+            "namespace K; public class Keep { public void M() { } }");
+        File.WriteAllText(Path.Combine(locked, "hidden.cs"), "class H { void M() { } }");
+        File.SetUnixFileMode(locked, UnixFileMode.None); // remove all perms -> traversal would throw
+        try
+        {
+            var r = RepositoryAnalyzer.Analyze(TestSupport.DefaultOptions(dir), null);
+            Assert.True(r.Summary.Methods >= 1);
+            Assert.Contains(r.Types, t => t.Name == "Keep");
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {dir}: {ex.Message}"); }
+        }
+    }
 }

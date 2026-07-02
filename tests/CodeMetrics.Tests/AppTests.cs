@@ -430,6 +430,85 @@ public class AppTests : IDisposable
         sink.Dispose(); // second call must not throw
     }
 
+    // Issue #10C — lcom4/coupling thresholds are evaluated only in the semantic tier, so under
+    // --no-semantic the gate can never fire. Rather than silently exit 0 on a dirty repo (a gate the
+    // operator believes is armed), the combination is rejected as a usage error -> exit 2 (fail loud).
+    [Fact]
+    public void NoSemanticWithLcom4GateReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, err) = Run(_dir, "--no-semantic", "--fail-on", "lcom4=5");
+
+        Assert.Equal(2, code);
+        Assert.Contains("--no-semantic", err);
+    }
+
+    [Fact]
+    public void NoSemanticWithCouplingGateReturns2()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var (code, _, err) = Run(_dir, "--no-semantic", "--fail-on", "coupling=3");
+
+        Assert.Equal(2, code);
+        Assert.Contains("--no-semantic", err);
+    }
+
+    // A syntactic-tier gate (cyclomatic) under --no-semantic is genuinely armed -> not rejected, still fires.
+    [Fact]
+    public void NoSemanticWithSyntacticGateStillFires()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        var (code, _, _) = Run(_dir, "--no-semantic", "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(1, code); // gate armed and breached (BLOCK), not a usage error
+    }
+
+    // Issue #17A — the NAMESPACES table must honor --top like every other section (it previously dumped
+    // every row). With three namespaces and --top 1, only one row shows and a truncation footer appears.
+    private const string ThreeNamespaces = """
+        namespace Alpha { public class A { public void M() { } } }
+        namespace Beta  { public class B { public void M() { } } }
+        namespace Gamma { public class G { public void M() { } } }
+        """;
+
+    [Fact]
+    public void NamespaceTableHonorsTop() // issue #17A
+    {
+        WriteSrc("src.cs", ThreeNamespaces);
+        var (code, outp, _) = Run(_dir, "--top", "1");
+
+        Assert.Equal(0, code);
+        var section = outp[outp.IndexOf("NAMESPACES", StringComparison.Ordinal)..];
+        Assert.Contains("showing top 1 of 3", section);
+    }
+
+    // Issue #16B — tied type rows (all deriving object -> DIT 1) must resolve to a deterministic
+    // Namespace-then-Name ordinal order rather than nondeterministic dictionary order, so JSON/console
+    // diffs are stable in CI. Pins the tie-break contract for the DEPTH OF INHERITANCE table.
+    private const string TiedInheritance = """
+        namespace N
+        {
+            public class Zebra { public void M() { } }
+            public class Apple { public void M() { } }
+            public class Mango { public void M() { } }
+        }
+        """;
+
+    [Fact]
+    public void TypeTableTieBreakIsDeterministicOrdinal() // issue #16B
+    {
+        WriteSrc("src.cs", TiedInheritance);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        var section = Section(outp, "TYPES BY DEPTH OF INHERITANCE", "NAMESPACES");
+        int apple = section.IndexOf("Apple", StringComparison.Ordinal);
+        int mango = section.IndexOf("Mango", StringComparison.Ordinal);
+        int zebra = section.IndexOf("Zebra", StringComparison.Ordinal);
+        Assert.InRange(apple, 0, section.Length);
+        Assert.True(apple < mango && mango < zebra, "tied DIT rows must sort Apple < Mango < Zebra (ordinal)");
+    }
+
     // Issue #8 — UnauthorizedAccessException from File.OpenRead on a config file must reach the
     // 'config error:' handler (previously escaped to the generic 'error:' outer guard).
     // Tests the Unix file-permission path; skipped when running as root or on Windows.

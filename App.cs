@@ -23,6 +23,12 @@ public static class App
     /// <summary>Exit code for an operational error (bad input path, bad config, or an unexpected exception).</summary>
     private const int OperationalErrorExitCode = 2;
 
+    /// <summary>
+    /// <c>--fail-on</c> metrics evaluated only in the semantic tier; under <c>--no-semantic</c> they are
+    /// inert, so combining them is a usage error rather than a silent no-op gate.
+    /// </summary>
+    private static readonly string[] SemanticOnlyGates = { "lcom4", "coupling" };
+
     public static int Run(string[] args)
     {
         // Top-level guard: an unexpected failure becomes a clear one-line stderr message and exit 2,
@@ -76,6 +82,25 @@ public static class App
             // UnauthorizedAccessException covers permission-denied on the config file.
             Console.Error.WriteLine($"config error: {ex.Message}");
             return OperationalErrorExitCode; // bad/missing config is an operational error
+        }
+
+        // Gate integrity: the lcom4/coupling thresholds are only evaluated in the semantic tier
+        // (RepositoryAnalyzer.CountTypeGateBreaches), so under --no-semantic they can never fire and the
+        // process would exit 0 on a dirty repo — a gate the operator believes is armed. Fail loud: reject
+        // this combination as a usage error (exit 2) rather than silently no-op. Checked here, after
+        // ApplyConfig, so a config-sourced failOn is caught too.
+        if (options.NoSemantic)
+        {
+            var inertGates = SemanticOnlyGates
+                .Where(g => options.FailOn.ContainsKey(g))
+                .ToList();
+            if (inertGates.Count > 0)
+            {
+                Console.Error.WriteLine(
+                    $"usage error: --fail-on {string.Join("/", inertGates)} require(s) the semantic tier " +
+                    "and cannot be evaluated under --no-semantic (the gate would silently never fire)");
+                return UsageErrorExitCode;
+            }
         }
 
         // Set up streaming JSON sinks. Per-method records are written as they are produced, so the full

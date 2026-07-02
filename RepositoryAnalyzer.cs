@@ -272,8 +272,12 @@ public static class RepositoryAnalyzer
 
         var typeName = decl.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text
                        ?? "<global>";
-        var nsDecl = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault();
-        var ns = nsDecl?.Name.ToString() ?? "<global>";
+        // Walk every enclosing namespace declaration and join outermost-first so nested-block namespaces
+        // (`namespace A { namespace B { … } }`) yield "A.B" — matching the semantic side's
+        // ContainingNamespace.ToDisplayString(); FirstOrDefault would drop the outer "A" and record "B".
+        var nsSegments = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Select(n => n.Name.ToString()).Reverse().ToList();
+        var ns = nsSegments.Count > 0 ? string.Join(".", nsSegments) : "<global>";
         int line = decl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
         return new MethodMetric(name, typeName, ns, filePath, line, sloc, parameters,
@@ -695,7 +699,11 @@ public static class RepositoryAnalyzer
         if (!Directory.Exists(path))
             return Array.Empty<string>();
 
-        return Directory.EnumerateFiles(path, "*.cs", SearchOption.AllDirectories)
+        // IgnoreInaccessible=true so a single unreadable subdirectory is skipped rather than throwing
+        // mid-iteration and aborting the whole run — consistent with the per-file read-failure resilience.
+        // (The default SearchOption overload maps to EnumerationOptions.Compatible with IgnoreInaccessible=false.)
+        return Directory.EnumerateFiles(path, "*.cs",
+                new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
             .Where(f => !IsExcluded(f, path, excludes));
     }
 
@@ -844,16 +852,37 @@ public static class RepositoryAnalyzer
         private readonly TopN _byCyclomatic;
         private readonly TopN _byCognitive;
         private readonly TopN _byLowestMi;
-        private readonly TopN _flagged;
+        private readonly TopNComposite<(int Severity, int Magnitude, string File, int Line)> _flagged;
         private readonly IReadOnlyDictionary<string, double> _failOn;
+
+        // Fully-ordered priority for the flagged-diagnoses heap: severity band, then a metric magnitude,
+        // then a file/line tiebreak — so which methods survive the eviction boundary is input-determined,
+        // not a product of Parallel.ForEach scheduling. The heap evicts its minimum, so lower severity /
+        // lower magnitude sort "smaller" (evicted first); the file/line comparison is reversed so the
+        // *higher* file/line is evicted first, keeping the lower one — mirroring Flagged()'s ascending
+        // File/StartLine display tiebreak.
+        private static readonly IComparer<(int Severity, int Magnitude, string File, int Line)> FlaggedOrder =
+            Comparer<(int Severity, int Magnitude, string File, int Line)>.Create((a, b) =>
+            {
+                int c = a.Severity.CompareTo(b.Severity);
+                if (c != 0) return c;
+                c = a.Magnitude.CompareTo(b.Magnitude);
+                if (c != 0) return c;
+                c = string.CompareOrdinal(b.File, a.File);
+                if (c != 0) return c;
+                return b.Line.CompareTo(a.Line);
+            });
+
+        private static (int, int, string, int) FlaggedKey(MethodMetric m)
+            => ((int)Diagnostics.MethodSeverity(m), m.Cyclomatic + m.Cognitive, m.File, m.StartLine);
 
         public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
         {
             _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
             _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
             _byLowestMi = new TopN(top, m => m.MaintainabilityIndex, largest: false);
-            // Candidate pool for method-level diagnoses — keep the worst few dozen by severity band.
-            _flagged = new TopN(Math.Max(50, top), m => (double)Diagnostics.MethodSeverity(m), largest: true);
+            // Candidate pool for method-level diagnoses — keep the worst few dozen by composite priority.
+            _flagged = new TopNComposite<(int, int, string, int)>(Math.Max(50, top), FlaggedKey, FlaggedOrder);
             _failOn = failOn;
         }
 
@@ -954,6 +983,35 @@ public static class RepositoryAnalyzer
             // Min-heap on a signed priority: for "largest" we evict the smallest; for "smallest" we
             // negate so the heap's minimum is the largest value, and evict that.
             _pq.Enqueue(m, _largest ? _key(m) : -_key(m));
+            if (_pq.Count > _cap) _pq.Dequeue();
+        }
+
+        public IEnumerable<MethodMetric> Items => _pq.UnorderedItems.Select(x => x.Element);
+    }
+
+    /// <summary>
+    /// Bounded top-N heap keyed on a fully-ordered composite priority. Unlike <see cref="TopN"/> (a single
+    /// <see cref="double"/> band), the composite comparer breaks ties so the *kept set* is input-determined,
+    /// not dependent on <c>Parallel.ForEach</c> insertion/merge order at the eviction boundary.
+    /// </summary>
+    private sealed class TopNComposite<TKey>
+    {
+        private readonly int _cap;
+        private readonly Func<MethodMetric, TKey> _key;
+        private readonly PriorityQueue<MethodMetric, TKey> _pq;
+
+        /// <param name="comparer">Orders priorities so the heap's minimum is the element evicted first.</param>
+        public TopNComposite(int cap, Func<MethodMetric, TKey> key, IComparer<TKey> comparer)
+        {
+            _cap = Math.Max(0, cap);
+            _key = key;
+            _pq = new PriorityQueue<MethodMetric, TKey>(comparer);
+        }
+
+        public void Add(MethodMetric m)
+        {
+            if (_cap == 0) return;
+            _pq.Enqueue(m, _key(m));
             if (_pq.Count > _cap) _pq.Dequeue();
         }
 
