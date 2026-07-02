@@ -394,4 +394,74 @@ public class AnalyzerTests
             catch (Exception ex) { Console.Error.WriteLine($"cleanup failed for {dir}: {ex.Message}"); }
         }
     }
+
+    // ---- Issue #15 (regressed enumeration): the #15 fix swapped the SearchOption overload for an
+    // EnumerationOptions whose constructor defaults AttributesToSkip = Hidden|System. On Unix a
+    // dot-prefixed directory is Hidden, so `.cs` under any dot-dir silently vanished from analysis
+    // (empirically `types 2` became `types 1`). Setting AttributesToSkip = 0 restores the old glob's
+    // reach; genuine build/vcs dirs are still dropped by IsExcluded, not by the OS hidden bit. ----
+    [Fact]
+    public void SourceUnderHiddenDotDirectoryIsStillAnalyzed() // issue #15 regression
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            [".gen/Hidden.cs"] = "namespace App; public class Hidden { public void M() { } }",
+            ["src/Plain.cs"] = "namespace App; public class Plain { public void M() { } }",
+            // Genuine build/vcs dirs must STILL be dropped by IsExcluded even though `.git` is itself a
+            // dot-dir now visible to the enumerator (AttributesToSkip=0 no longer hides it).
+            ["bin/Built.cs"] = "namespace App; public class Built { public void M() { } }",
+            ["obj/Obj.cs"] = "namespace App; public class Obj { public void M() { } }",
+            [".git/Git.cs"] = "namespace App; public class Git { public void M() { } }",
+        });
+        // OLD (AttributesToSkip default = Hidden|System): the `.gen` dot-dir was hidden-skipped, so
+        // Hidden vanished and only Plain survived (types == 1).
+        Assert.Contains(r.Types, t => t.Name == "Hidden");
+        Assert.Contains(r.Types, t => t.Name == "Plain");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Built");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Obj");
+        Assert.DoesNotContain(r.Types, t => t.Name == "Git");
+    }
+
+    // ---- Issue #2 (Defect A end-to-end): a clean-metric method with a long parameter list must reach
+    // report.Diagnoses. Diagnostics.ShouldFlag admits it (params >= 7) and ForMethod labels it. ----
+    [Fact]
+    public void CleanEightParamMethodIsDiagnosedLongParameterList() // issue #2
+    {
+        var src = "namespace App; public class Svc { "
+            + "public int Wide(int a, int b, int c, int d, int e, int f, int g, int h) => a; }";
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        Assert.Contains(r.Diagnoses,
+            d => d.Kind == "long-parameter-list" && d.Subject.Contains("Wide"));
+    }
+
+    // ---- Issue #2 (Defect A eviction pin): the bounded _flagged heap ranks by FlaggedBand. On the OLD
+    // key that band was Diagnostics.MethodSeverity alone, so a clean-metric param-heavy method scored
+    // band None (0) and near-zero magnitude — evicted before BuildDiagnoses whenever the heap overflows
+    // (cap = max(50, top)). Folding the parameter-implied band into the ranking key lifts a >=10-param
+    // method to Medium, so it out-ranks the flood of merely-Low param-heavy methods and survives.
+    // The 61 methods live in ONE file (one syntax tree -> one thread-local heap) so the overflow is
+    // deterministic regardless of --max-degree. On the OLD key all 61 tie at band 0 / magnitude 1 and
+    // the highest-line entry (the 10-param, placed last) is evicted first -> its finding disappears. ----
+    [Fact]
+    public void ParamHeavyFindingSurvivesHeapEviction() // issue #2 (eviction)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace App; public class Flood {");
+        // 60 clean 7-param methods: each is a long-parameter-list finding (band Low after the fix),
+        // and well over the heap cap of 50 so the heap must evict.
+        for (var i = 0; i < 60; i++)
+            sb.AppendLine($"  public int M{i}(int a, int b, int c, int d, int e, int f, int g) => a;");
+        // One clean 10-param method, LAST (highest line): band None on the old key, band Medium on the
+        // fixed key. It is the finding whose survival distinguishes the two ranking keys.
+        sb.AppendLine("  public int Wide10(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j) => a;");
+        sb.AppendLine("}");
+
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = sb.ToString() });
+
+        // OLD ranking key: Wide10 (band 0, magnitude 1, highest line) is evicted first -> no diagnosis
+        // carrying "10 parameters". NEW key: Wide10 (band Medium) out-ranks every Low param method and
+        // is retained.
+        Assert.Contains(r.Diagnoses,
+            d => d.Kind == "long-parameter-list" && d.Detail.Contains("10 parameters"));
+    }
 }

@@ -701,9 +701,18 @@ public static class RepositoryAnalyzer
 
         // IgnoreInaccessible=true so a single unreadable subdirectory is skipped rather than throwing
         // mid-iteration and aborting the whole run — consistent with the per-file read-failure resilience.
-        // (The default SearchOption overload maps to EnumerationOptions.Compatible with IgnoreInaccessible=false.)
+        // AttributesToSkip=0 (the constructor default is Hidden|System) so that on Unix, `.cs` sources
+        // living under a dot-prefixed directory (which is Hidden there) are still analyzed rather than
+        // silently vanishing; genuine build/vcs dirs are dropped by IsExcluded, not by the OS hidden bit.
+        // MatchType=Win32 preserves the old SearchOption overload's glob semantics for "*.cs".
         return Directory.EnumerateFiles(path, "*.cs",
-                new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = 0,
+                    MatchType = MatchType.Win32,
+                })
             .Where(f => !IsExcluded(f, path, excludes));
     }
 
@@ -874,7 +883,25 @@ public static class RepositoryAnalyzer
             });
 
         private static (int, int, string, int) FlaggedKey(MethodMetric m)
-            => ((int)Diagnostics.MethodSeverity(m), m.Cyclomatic + m.Cognitive, m.File, m.StartLine);
+            => ((int)FlaggedBand(m), m.Cyclomatic + m.Cognitive, m.File, m.StartLine);
+
+        // The severity component of the retention key must mirror the *flagging power* of
+        // Diagnostics.ShouldFlag / Diagnostics.ForMethod, not just Diagnostics.MethodSeverity —
+        // otherwise a clean-metric but param-heavy method (which ShouldFlag admits via
+        // `m.Parameters >= 7`, and for which ForMethod yields a `long-parameter-list` diagnosis)
+        // scores band None here and is evicted before BuildDiagnoses in any repo with >= max(50,top)
+        // Medium+ methods, silently dropping its finding. Fold in the parameter-implied band so the
+        // method is retained at the band it will actually be diagnosed at. Parameter thresholds and
+        // the >=10/>=7 split MUST stay in lockstep with Diagnostics.ShouldFlag and ForMethod's
+        // long-parameter-list branch (Diagnostics.cs) — keep these in sync so they can't drift.
+        private static Severity FlaggedBand(MethodMetric m)
+        {
+            var paramBand = m.Parameters >= 10 ? Severity.Medium
+                : m.Parameters >= 7 ? Severity.Low
+                : Severity.None;
+            var metricBand = Diagnostics.MethodSeverity(m);
+            return metricBand >= paramBand ? metricBand : paramBand;
+        }
 
         public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
         {
