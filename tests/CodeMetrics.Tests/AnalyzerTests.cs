@@ -122,11 +122,11 @@ public class AnalyzerTests
         Assert.Contains("Hello", seen);
     }
 
-    // ---- Ancestor-path suppression (issue #9): tokens matched against the *absolute* path let a
-    // directory *above* the analysis root silently exclude (Site B) or test-suppress (Site A) the whole
+    // ---- Ancestor-path suppression: tokens matched against the *absolute* path let a
+    // directory *above* the analysis root silently exclude or test-suppress the whole
     // repo, exiting 0 on dirty code. The fix relativizes to the analysis root before matching. ----
 
-    // A class with a genuinely complex method (cyclomatic ~31, cognitive ~30, low MI) — reliably
+    // A class with a genuinely complex method (cyclomatic ~31, cognitive ~30, low MI) - reliably
     // diagnosed as an unmaintainable hotspot at High/Critical, so a `--fail-on severity=high` gate must
     // trip on it. Type/namespace names are ordinary, so ONLY a `tests/`-style path could suppress it.
     private static string ComplexService(string typeName = "Service")
@@ -145,7 +145,7 @@ public class AnalyzerTests
 
     /// <summary>
     /// Runs the analyzer over a repo whose root is deliberately nested under an <paramref name="ancestor"/>
-    /// directory (e.g. "test" or "packages") — reproducing CI checkouts like /home/runner/test/workspace
+    /// directory (e.g. "test" or "packages") - reproducing CI checkouts like /home/runner/test/workspace
     /// or /Users/me/packages/repo. The ancestor is ABOVE the analysis root, so it must not affect results.
     /// </summary>
     private static AnalysisReport AnalyzeUnderAncestor(
@@ -174,7 +174,7 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void TestAncestorSegmentDoesNotSuppressDiagnoses() // issue #9 Site A
+    public void TestAncestorSegmentDoesNotSuppressDiagnoses()
     {
         var r = AnalyzeUnderAncestor("test",
             new Dictionary<string, string> { ["src.cs"] = ComplexService() },
@@ -187,18 +187,18 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void PackagesAncestorSegmentDoesNotExcludeFiles() // issue #9 Site B
+    public void PackagesAncestorSegmentDoesNotExcludeFiles()
     {
         var r = AnalyzeUnderAncestor("packages",
             new Dictionary<string, string> { ["src.cs"] = TwoTypes });
         // OLD behavior: "/packages/" matched DefaultExcludes against the absolute path, excluding EVERY
-        // file → analyzed 0, exit 0, and any --fail-on trivially passed.
+        // file -> analyzed 0, exit 0, and any --fail-on trivially passed.
         Assert.Equal(1, r.Meta.FilesAnalyzed);
         Assert.Equal(2, r.Summary.Types);
     }
 
     [Fact]
-    public void InRepoTestsSubdirIsStillTestContext() // issue #9 regression guard (Site A)
+    public void InRepoTestsSubdirIsStillTestContext() // regression guard
     {
         var r = TestSupport.Analyze(new Dictionary<string, string>
         {
@@ -212,7 +212,7 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void InRepoBinDirIsStillExcluded() // issue #9 regression guard (Site B)
+    public void InRepoBinDirIsStillExcluded() // regression guard
     {
         var r = TestSupport.Analyze(new Dictionary<string, string>
         {
@@ -223,14 +223,14 @@ public class AnalyzerTests
         Assert.DoesNotContain(r.Types, t => t.Name == "Gen");
     }
 
-    // ---- Issue #21: complex TEST-context methods must not occupy slots in the bounded max(50,top)
+    // ---- complex TEST-context methods must not occupy slots in the bounded max(50,top)
     // flagged heap. ForMethod returns null for test code, so an admitted test method yields no
     // diagnosis but can still evict a real production finding before BuildDiagnoses runs. ShouldFlag
     // now gates on !IsTestContext, so a repo whose worst-50 candidates are all test code still
     // surfaces the lone production offender. ----
 
     // A tests/-pathed *Tests class holding `count` genuinely complex methods (cyclomatic ~31 each,
-    // High band) — every one is test-context, so ForMethod would return null for all of them. Under
+    // High band) - every one is test-context, so ForMethod would return null for all of them. Under
     // the OLD ShouldFlag they still flood (and dominate) the 50-slot flagged heap.
     private static string ComplexTestFlood(int count)
     {
@@ -250,10 +250,10 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void TestMethodFloodDoesNotEvictProductionFinding() // issue #21
+    public void TestMethodFloodDoesNotEvictProductionFinding()
     {
         // 80 complex test methods (> max(50, top=50)) each admitted at High band under the OLD
-        // ShouldFlag, plus one clean PRODUCTION method whose only smell is 8 parameters — it is
+        // ShouldFlag, plus one clean PRODUCTION method whose only smell is 8 parameters - it is
         // admitted only at Low band (ParameterBand), so it sorts smallest and is the first evicted.
         var r = TestSupport.Analyze(new Dictionary<string, string>
         {
@@ -271,11 +271,11 @@ public class AnalyzerTests
         Assert.DoesNotContain(r.Diagnoses, d => d.Subject.Contains("FloodTests"));
     }
 
-    // ---- Issue #13: LCOM4 must union method→method edges that run through a GENERIC private helper.
-    // First() and Second() share no field; their only connection is the generic Helper<T>. A call to
+    // ---- LCOM4 must union method->method edges that run through a GENERIC private helper.
+    // First and Second share no field; their only connection is the generic Helper<T>. A call to
     // Helper(a) surfaces as the *constructed* Helper<int>, which the OLD code recorded verbatim while the
-    // method index is keyed by the *original definition* Helper<T> — so the edge was dropped and LCOM4
-    // read 3 (three singleton components). Normalizing callees to OriginalDefinition unions them → 1. ----
+    // method index is keyed by the *original definition* Helper<T> - so the edge was dropped and LCOM4
+    // read 3 (three singleton components). Normalizing callees to OriginalDefinition unions them -> 1. ----
     private const string GenericHelperCohesion = """
         namespace N;
         public class Registry
@@ -287,16 +287,16 @@ public class AnalyzerTests
         """;
 
     [Fact]
-    public void Lcom4UnionsMethodsThroughGenericHelper() // issue #13
+    public void Lcom4UnionsMethodsThroughGenericHelper()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = GenericHelperCohesion });
-        // Golden: 1 (cohesive). OLD (constructed-vs-original mismatch) produced 3 — a spurious
+        // Golden: 1 (cohesive). OLD (constructed-vs-original mismatch) produced 3 - a spurious
         // low-cohesion signal on a genuinely cohesive generic class.
         Assert.Equal(1, TypeNamed(r, "Registry").Lcom4);
     }
 
-    // ---- Issue #14: a nested type's references and SLOC must NOT inflate the enclosing type. Outer
-    // touches only Widget; Inner touches only Gadget. The OLD DescendantNodes() walk pulled Inner's body
+    // ---- a nested type's references and SLOC must NOT inflate the enclosing type. Outer
+    // touches only Widget; Inner touches only Gadget. The OLD DescendantNodes walk pulled Inner's body
     // into Outer, so Outer's InRepoCoupling read 2 (Widget + Gadget) and Outer's SLOC double-counted
     // Inner's lines. Pruning descent at nested type declarations (and subtracting nested spans from SLOC)
     // scopes each type to its direct members, matching CollectLcom/Rollup and Visual Studio. ----
@@ -315,7 +315,7 @@ public class AnalyzerTests
         """;
 
     [Fact]
-    public void NestedTypeDoesNotInflateEnclosingCoupling() // issue #14
+    public void NestedTypeDoesNotInflateEnclosingCoupling()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
         var outer = TypeNamed(r, "Outer");
@@ -326,7 +326,7 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void NestedTypeSlocIsNotDoubleCounted() // issue #14
+    public void NestedTypeSlocIsNotDoubleCounted()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
         var outer = TypeNamed(r, "Outer");
@@ -338,12 +338,12 @@ public class AnalyzerTests
         Assert.Equal(2, outer.Sloc);
     }
 
-    // ---- Issue #20 decision: REGISTER in-repo enum/delegate declarations into the repo boundary.
+    // ---- decision: REGISTER in-repo enum/delegate declarations into the repo boundary.
     // Rationale: ClassCoupling already counts a repo enum/delegate (they pass the SpecialType.None
-    // filter), but InRepoCoupling — "the actionable one" per CLAUDE.md — and namespace Ca/Ce/typeCount
+    // filter), but InRepoCoupling - "the actionable one" per CLAUDE.md - and namespace Ca/Ce/typeCount
     // omitted them because ProcessTypes only visited TypeDeclarationSyntax. That asymmetry silently
     // dropped real in-repo dependencies. We now register a lightweight TypeData (identity/namespace/kind/
-    // SLOC only; LCOM4/DIT stay 0 — meaningless for these kinds) so the coupling and namespace graphs see
+    // SLOC only; LCOM4/DIT stay 0 - meaningless for these kinds) so the coupling and namespace graphs see
     // them. Alternative (documenting the exclusion) was rejected: the boundary side-effect is a real,
     // undocumented undercount, not an intended design. ----
     private const string EnumAndDelegateReference = """
@@ -358,12 +358,12 @@ public class AnalyzerTests
         """;
 
     [Fact]
-    public void InRepoEnumAndDelegateCountTowardCoupling() // issue #20
+    public void InRepoEnumAndDelegateCountTowardCoupling()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
         var painter = TypeNamed(r, "Painter");
         // Golden: Painter -> {Color, Notify} in-repo (2). OLD read 0 (neither entered inRepo), while
-        // ClassCoupling still saw them — the exact asymmetry the ticket flags.
+        // ClassCoupling still saw them - the exact asymmetry this test pins.
         Assert.Equal(2, painter.InRepoCoupling);
         Assert.True(painter.ClassCoupling >= 2);
         // Enum and delegate are now first-class members of the boundary.
@@ -372,7 +372,7 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void NamespaceTypeCountIncludesEnumAndDelegate() // issue #20
+    public void NamespaceTypeCountIncludesEnumAndDelegate()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
         var n = r.Namespaces.First(x => x.Name == "N");
@@ -380,8 +380,8 @@ public class AnalyzerTests
         Assert.Equal(3, n.TypeCount);
     }
 
-    // Issue #17C: nested-block namespaces. The method side must join every enclosing namespace segment
-    // (outermost-first) so it agrees with the semantic type side; FirstOrDefault() recorded only "B".
+    // nested-block namespaces. The method side must join every enclosing namespace segment
+    // (outermost-first) so it agrees with the semantic type side; FirstOrDefault recorded only "B".
     private const string NestedBlockNamespace = """
         namespace A
         {
@@ -396,7 +396,7 @@ public class AnalyzerTests
         """;
 
     [Fact]
-    public void NestedBlockNamespaceMethodMatchesType() // issue #17C
+    public void NestedBlockNamespaceMethodMatchesType()
     {
         var seen = new List<MethodMetric>();
         var gate = new object();
@@ -411,12 +411,12 @@ public class AnalyzerTests
         Assert.Equal(type.Namespace, method.Namespace);
     }
 
-    // Issue #15: one unreadable subdirectory must not abort the whole run. With IgnoreInaccessible=false
+    // one unreadable subdirectory must not abort the whole run. With IgnoreInaccessible=false
     // (the old SearchOption overload) EnumerateFiles threw UnauthorizedAccessException mid-iteration and
     // killed the run; the fix skips the inaccessible directory and still analyzes the readable files.
     // Unix file-permission path; skipped on Windows and when running as root (root bypasses permissions).
     [Fact]
-    public void UnreadableSubdirectoryDoesNotAbortRun() // issue #15
+    public void UnreadableSubdirectoryDoesNotAbortRun()
     {
         if (OperatingSystem.IsWindows()) return;
         if (Environment.IsPrivilegedProcess) return;
@@ -443,13 +443,13 @@ public class AnalyzerTests
         }
     }
 
-    // ---- Issue #15 (regressed enumeration): the #15 fix swapped the SearchOption overload for an
+    // ---- (regressed enumeration): the fix swapped the SearchOption overload for an
     // EnumerationOptions whose constructor defaults AttributesToSkip = Hidden|System. On Unix a
     // dot-prefixed directory is Hidden, so `.cs` under any dot-dir silently vanished from analysis
     // (empirically `types 2` became `types 1`). Setting AttributesToSkip = 0 restores the old glob's
     // reach; genuine build/vcs dirs are still dropped by IsExcluded, not by the OS hidden bit. ----
     [Fact]
-    public void SourceUnderHiddenDotDirectoryIsStillAnalyzed() // issue #15 regression
+    public void SourceUnderHiddenDotDirectoryIsStillAnalyzed() // regression
     {
         var r = TestSupport.Analyze(new Dictionary<string, string>
         {
@@ -470,10 +470,10 @@ public class AnalyzerTests
         Assert.DoesNotContain(r.Types, t => t.Name == "Git");
     }
 
-    // ---- Issue #2 (Defect A end-to-end): a clean-metric method with a long parameter list must reach
+    // ---- (end-to-end): a clean-metric method with a long parameter list must reach
     // report.Diagnoses. Diagnostics.ShouldFlag admits it (params >= 7) and ForMethod labels it. ----
     [Fact]
-    public void CleanEightParamMethodIsDiagnosedLongParameterList() // issue #2
+    public void CleanEightParamMethodIsDiagnosedLongParameterList()
     {
         var src = "namespace App; public class Svc { "
             + "public int Wide(int a, int b, int c, int d, int e, int f, int g, int h) => a; }";
@@ -482,16 +482,16 @@ public class AnalyzerTests
             d => d.Kind == "long-parameter-list" && d.Subject.Contains("Wide"));
     }
 
-    // ---- Issue #2 (Defect A eviction pin): the bounded _flagged heap ranks by FlaggedBand. On the OLD
+    // ---- (eviction pin): the bounded _flagged heap ranks by FlaggedBand. On the OLD
     // key that band was Diagnostics.MethodSeverity alone, so a clean-metric param-heavy method scored
-    // band None (0) and near-zero magnitude — evicted before BuildDiagnoses whenever the heap overflows
+    // band None (0) and near-zero magnitude - evicted before BuildDiagnoses whenever the heap overflows
     // (cap = max(50, top)). Folding the parameter-implied band into the ranking key lifts a >=10-param
     // method to Medium, so it out-ranks the flood of merely-Low param-heavy methods and survives.
     // The 61 methods live in ONE file (one syntax tree -> one thread-local heap) so the overflow is
     // deterministic regardless of --max-degree. On the OLD key all 61 tie at band 0 / magnitude 1 and
     // the highest-line entry (the 10-param, placed last) is evicted first -> its finding disappears. ----
     [Fact]
-    public void ParamHeavyFindingSurvivesHeapEviction() // issue #2 (eviction)
+    public void ParamHeavyFindingSurvivesHeapEviction() // (eviction)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("namespace App; public class Flood {");
@@ -513,7 +513,7 @@ public class AnalyzerTests
             d => d.Kind == "long-parameter-list" && d.Detail.Contains("10 parameters"));
     }
 
-    // ---- Issue #26: test-namespace referrers must NOT inflate a production namespace's afferent
+    // ---- test-namespace referrers must NOT inflate a production namespace's afferent
     // coupling (Ca). On the OLD code both the production and the test consumer count -> Ca 2; after the
     // fix Ca is production-only fan-in -> Ca 1. ----
     [Fact]
@@ -533,7 +533,7 @@ public class AnalyzerTests
         Assert.Equal(1, prod.AfferentCoupling); // only ConsumerNs.Consumer; the test referrer is excluded
     }
 
-    // ---- Issue #26: an all-options/DTO/enum/validator namespace is marked ConcreteDataOnly (exempt
+    // ---- an all-options/DTO/enum/validator namespace is marked ConcreteDataOnly (exempt
     // from the zone-of-pain diagnosis); a logic namespace is not. ----
     [Fact]
     public void ConcreteDataOnlyFlagsOptionsBagButNotLogicNamespace()
@@ -557,7 +557,7 @@ public class AnalyzerTests
         Assert.False(r.Namespaces.First(n => n.Name == "App.Services").ConcreteDataOnly);
     }
 
-    // ---- Issue #25: InterfaceCount pins the number of DIRECTLY-declared interfaces (this type's own base
+    // ---- InterfaceCount pins the number of DIRECTLY-declared interfaces (this type's own base
     // list), NOT the transitive AllInterfaces. IB extends IA, so a class listing `IB, IC` directly
     // declares 2 interfaces even though it transitively implements 3 (IB + IA + IC). ----
     private const string InterfaceAdapter = """
@@ -574,7 +574,7 @@ public class AnalyzerTests
         """;
 
     [Fact]
-    public void InterfaceCountIsDirectlyDeclaredNotTransitive() // issue #25
+    public void InterfaceCountIsDirectlyDeclaredNotTransitive()
     {
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InterfaceAdapter });
         // Adapter's base list is {IB, IC} = 2. The transitive set (AllInterfaces) would be 3 (IB+IA+IC);
@@ -582,9 +582,9 @@ public class AnalyzerTests
         Assert.Equal(2, TypeNamed(r, "Adapter").InterfaceCount);
     }
 
-    // ---- Issue #25: a many-interface framework adapter with by-construction-high LCOM4 must NOT be
+    // ---- a many-interface framework adapter with by-construction-high LCOM4 must NOT be
     // flagged low-cohesion, while the SAME shape with few interfaces still IS. Models the ASP.NET Identity
-    // `DependablyUserStore` FP: ~20 interface-mandated one-liners that each operate on the `user` parameter
+    // `AppUserStore` FP: ~20 interface-mandated one-liners that each operate on the `user` parameter
     // (not instance state) form 20 singleton LCOM4 components. On the OLD code (no InterfaceCount gate)
     // BOTH classes were flagged low-cohesion; the fix exempts only the >= 4-interface adapter. ----
     private static string DisjointMethodClass(string className, string baseList)
@@ -611,13 +611,13 @@ public class AnalyzerTests
         return sb.ToString();
     }
 
-    // ---- Issue #24 regression: FieldCount must count C# 12 primary-constructor parameters as instance
-    // state. #24 added a `FieldCount >= 1` guard to the god-class rule to exclude stateless static classes,
-    // but FieldCount counted only explicit IFieldSymbol members — a DI-injection primary ctor
-    // (`class Handler(IDep dep, ...)`) captures its deps as synthesized fields that read as FieldCount 0,
-    // so 5 real god classes in dependably-community (NpmTarballHandler et al.) were wrongly dropped. ----
+    // ---- regression: FieldCount must count C# 12 primary-constructor parameters as instance
+    // state. added a `FieldCount >= 1` guard to the god-class rule to exclude stateless static classes,
+    // but FieldCount counted only explicit IFieldSymbol members - a DI-injection primary ctor
+    // (`class Handler(IDep dep,...)`) captures its deps as synthesized fields that read as FieldCount 0,
+    // so real DI-handler classes written with primary constructors were wrongly dropped. ----
     [Fact]
-    public void FieldCountCountsPrimaryConstructorParameters() // issue #24 regression
+    public void FieldCountCountsPrimaryConstructorParameters() // regression
     {
         const string src = """
             namespace N;
@@ -651,11 +651,11 @@ public class AnalyzerTests
         Assert.Equal(0, TypeNamed(r, "Point").FieldCount);   // positional record params excluded by design
     }
 
-    // Builds a NpmTarballHandler-shape type over `2*methods` injected in-repo interfaces. Each method
+    // Builds a TarballHandler-shape type over `2*methods` injected in-repo interfaces. Each method
     // touches TWO distinct deps (so in-repo coupling reaches 2*methods) with two branches (cyclomatic 3 ->
     // WMC = 3*methods) and shares no state with any other method (so LCOM4 = methods). `useStaticClass`
     // renders the SAME coupling/cohesion/size shape as a stateless static utility (no primary ctor, no
-    // fields, static members) — the genuinely-excluded shape (ServiceCollectionExtensions).
+    // fields, static members) - the genuinely-excluded shape (ServiceRegistration).
     private static string GodClassShape(string name, int methods, bool useStaticClass)
     {
         int deps = methods * 2;
@@ -685,37 +685,37 @@ public class AnalyzerTests
     }
 
     [Fact]
-    public void GodClassFlaggedForPrimaryConstructorHandlerEndToEnd() // issue #24 regression
+    public void GodClassFlaggedForPrimaryConstructorHandlerEndToEnd() // regression
     {
-        // NpmTarballHandler shape: primary-ctor DI (16 injected deps -> coupling >= 15), 10 disjoint
+        // TarballHandler shape: primary-ctor DI (16 injected deps -> coupling >= 15), 10 disjoint
         // two-branch methods (MethodCount 10 >= 8, WMC 30 >= 20, LCOM4 10 >= 3). On the PRE-FIX code this
-        // read FieldCount 0 and the #24 guard wrongly excluded it; now it is flagged god-class again.
+        // read FieldCount 0 and the guard wrongly excluded it; now it is flagged god-class again.
         var handler = TestSupport.Analyze(new Dictionary<string, string>
         {
-            ["h.cs"] = GodClassShape("NpmTarballHandler", methods: 10, useStaticClass: false),
+            ["h.cs"] = GodClassShape("TarballHandler", methods: 10, useStaticClass: false),
         });
-        var h = TypeNamed(handler, "NpmTarballHandler");
+        var h = TypeNamed(handler, "TarballHandler");
         Assert.True(h.FieldCount >= 1, $"precondition: primary-ctor deps count as state, was {h.FieldCount}");
         Assert.True(h.InRepoCoupling >= 15, $"precondition: coupling, was {h.InRepoCoupling}");
         Assert.True(h.Lcom4 >= 3, $"precondition: LCOM4, was {h.Lcom4}");
         Assert.True(h.MethodCount >= 8, $"precondition: methods, was {h.MethodCount}");
         Assert.True(h.WeightedMethods >= 20, $"precondition: WMC, was {h.WeightedMethods}");
-        Assert.Contains(handler.Diagnoses, d => d.Kind == "god-class" && d.Subject == "NpmTarballHandler");
+        Assert.Contains(handler.Diagnoses, d => d.Kind == "god-class" && d.Subject == "TarballHandler");
 
         // Same coupling/cohesion/size shape but a genuine stateless static utility (FieldCount 0) is NOT
-        // a god class — LCOM4/coupling are meaningless for stateless code (ServiceCollectionExtensions).
+        // a god class - LCOM4/coupling are meaningless for stateless code (ServiceRegistration).
         var util = TestSupport.Analyze(new Dictionary<string, string>
         {
-            ["u.cs"] = GodClassShape("ServiceCollectionExtensions", methods: 10, useStaticClass: true),
+            ["u.cs"] = GodClassShape("ServiceRegistration", methods: 10, useStaticClass: true),
         });
-        var u = TypeNamed(util, "ServiceCollectionExtensions");
+        var u = TypeNamed(util, "ServiceRegistration");
         Assert.Equal(0, u.FieldCount);
         Assert.True(u.InRepoCoupling >= 15, $"precondition: coupling, was {u.InRepoCoupling}");
-        Assert.DoesNotContain(util.Diagnoses, d => d.Kind == "god-class" && d.Subject == "ServiceCollectionExtensions");
+        Assert.DoesNotContain(util.Diagnoses, d => d.Kind == "god-class" && d.Subject == "ServiceRegistration");
     }
 
     [Fact]
-    public void LowCohesionExemptsManyInterfaceAdapterEndToEnd() // issue #25
+    public void LowCohesionExemptsManyInterfaceAdapterEndToEnd()
     {
         // Adapter directly implements 4 interfaces -> exempt despite LCOM4 well above the band.
         var adapter = TestSupport.Analyze(new Dictionary<string, string>
@@ -738,13 +738,13 @@ public class AnalyzerTests
         Assert.Contains(plain.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "SchemaInitializer");
     }
 
-    // ---- Issue #24 follow-up (partial-type primary-ctor FieldCount): both partial declarations of one type
+    // ---- (partial-type primary-ctor FieldCount): both partial declarations of one type
     // in ONE file are processed by the SAME thread, so PopulateDeclFacts runs twice on the same TypeData.
     // The pre-fix `data.FieldCount = fieldCount` was last-write-wins: with the primary-ctor partial declared
-    // FIRST, the second (plain) partial clobbered the count back to 0, re-opening the #24 false negative for
+    // FIRST, the second (plain) partial clobbered the count back to 0, re-opening the false negative for
     // partial primary-ctor classes. Fixed with Math.Max. Fails on pre-fix code (reports 0). ----
     [Fact]
-    public void PartialClassPrimaryConstructorFieldCountSurvivesSameThreadDeclarations() // issue #24 follow-up
+    public void PartialClassPrimaryConstructorFieldCountSurvivesSameThreadDeclarations()
     {
         const string src = """
             namespace N;
@@ -754,7 +754,7 @@ public class AnalyzerTests
             {
                 public void UseA() { var _ = a; }
             }
-            // ...and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
+            //...and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
             public partial class Split
             {
                 public void UseB() { var _ = b; }
@@ -764,17 +764,17 @@ public class AnalyzerTests
         Assert.Equal(2, TypeNamed(r, "Split").FieldCount); // pre-fix: 0 (second partial clobbered the count)
     }
 
-    // ---- Issue #24/#25 follow-up (const/static fields are not instance state): FieldCount must count only
+    // ---- (const/static fields are not instance state): FieldCount must count only
     // instance, non-const/non-static fields (plus primary-ctor params). A `private const int` creates no
-    // shared state between instance methods, so counting it defeated the `FieldCount >= 1` stateless guard —
-    // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`) stayed
+    // shared state between instance methods, so counting it defeated the `FieldCount >= 1` stateless guard -
+    // `StartupExtensions` (an `internal static class` whose only fields are 4 `private const int`) stayed
     // flagged god-class. Fails on pre-fix code (FieldCount 4 -> flagged). ----
     [Fact]
-    public void ConstAndStaticFieldsDoNotCountTowardFieldCount() // issue #24/#25 follow-up
+    public void ConstAndStaticFieldsDoNotCountTowardFieldCount()
     {
         const string src = """
             namespace N;
-            internal static class AuthStartupExtensions
+            internal static class StartupExtensions
             {
                 private const int A = 1;
                 private const int B = 2;
@@ -790,20 +790,20 @@ public class AnalyzerTests
             }
             """;
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
-        Assert.Equal(0, TypeNamed(r, "AuthStartupExtensions").FieldCount); // pre-fix: 3 (2 const + 1 static)
+        Assert.Equal(0, TypeNamed(r, "StartupExtensions").FieldCount); // pre-fix: 3 (2 const + 1 static)
         Assert.Equal(1, TypeNamed(r, "Stateful").FieldCount);              // only the instance field
     }
 
     [Fact]
-    public void StaticClassWithConstFieldsNotFlaggedGodClassEndToEnd() // issue #24/#25 follow-up
+    public void StaticClassWithConstFieldsNotFlaggedGodClassEndToEnd()
     {
-        // AuthStartupExtensions category: an internal static class whose only fields are `private const int`,
+        // StartupExtensions category: an internal static class whose only fields are `private const int`,
         // wearing the full god-class coupling/size shape. Pre-fix, FieldCount counted the const fields (>= 1),
         // so the stateless guard passed and it was flagged god-class. Fixed: const/static don't count -> 0.
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("namespace N;");
         for (var i = 0; i < 20; i++) sb.AppendLine($"public interface I{i} {{ int Do(int a); }}");
-        sb.AppendLine("internal static class AuthStartupExtensions");
+        sb.AppendLine("internal static class StartupExtensions");
         sb.AppendLine("{");
         sb.AppendLine("  private const int Retry = 3;");
         sb.AppendLine("  private const int Timeout = 30;");
@@ -813,23 +813,23 @@ public class AnalyzerTests
             sb.AppendLine($"  public static int M{m}(I{m} da, I{m + 10} db, int a) {{ if (a > 0) a++; if (a > 1) a--; return da.Do(a) + db.Do(a); }}");
         sb.AppendLine("}");
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["s.cs"] = sb.ToString() });
-        var t = TypeNamed(r, "AuthStartupExtensions");
+        var t = TypeNamed(r, "StartupExtensions");
         Assert.Equal(0, t.FieldCount); // pre-fix: 4 (const fields counted -> guard defeated)
         Assert.True(t.InRepoCoupling >= 15, $"precondition: coupling, was {t.InRepoCoupling}");
-        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "god-class" && d.Subject == "AuthStartupExtensions");
+        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "god-class" && d.Subject == "StartupExtensions");
     }
 
-    // ---- Issue #25 follow-up (error-type base +1): under the reference-free compilation Roslyn binds the
-    // FIRST unresolved base-list entry as the base CLASS (error-type BaseType), NOT an interface — so a class
+    // ---- (error-type base +1): under the reference-free compilation Roslyn binds the
+    // FIRST unresolved base-list entry as the base CLASS (error-type BaseType), NOT an interface - so a class
     // implementing N unresolved external interfaces reports sym.Interfaces.Length == N-1. The +1 error-type-
     // base correction restores the true count. Fails on pre-fix code (reports N-1). ----
     [Fact]
-    public void InterfaceCountIncludesErrorTypeBaseForUnresolvedExternalInterfaces() // issue #25 follow-up
+    public void InterfaceCountIncludesErrorTypeBaseForUnresolvedExternalInterfaces()
     {
         // Six UNRESOLVED store interfaces (none defined in source): sym.Interfaces == 5, +1 error-type base = 6.
         const string sixStore = """
             namespace N;
-            public class DependablyUserStore
+            public class AppUserStore
                 : IUserStore, IUserPasswordStore, IUserEmailStore,
                   IUserTwoFactorStore, IUserAuthenticatorKeyStore, IUserSecurityStampStore
             {
@@ -838,11 +838,11 @@ public class AnalyzerTests
             }
             """;
         var r = TestSupport.Analyze(new Dictionary<string, string> { ["store.cs"] = sixStore });
-        Assert.Equal(6, TypeNamed(r, "DependablyUserStore").InterfaceCount); // pre-fix: 5
+        Assert.Equal(6, TypeNamed(r, "AppUserStore").InterfaceCount); // pre-fix: 5
     }
 
     [Fact]
-    public void LowCohesionExemptsFourExternalInterfaceAdapterEndToEnd() // issue #25 follow-up
+    public void LowCohesionExemptsFourExternalInterfaceAdapterEndToEnd()
     {
         // Four UNRESOLVED external interfaces -> sym.Interfaces 3 + error-type base 1 = InterfaceCount 4,
         // hitting InterfaceAdapterFloor. Pre-fix this read 3 (below the floor) and was wrongly flagged

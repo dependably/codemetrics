@@ -74,7 +74,7 @@ public static class CliArgs
     /// <summary>
     /// Handles the token at <paramref name="i"/> when it is not a bare flag: it is either a valued
     /// flag (whose following token is consumed as the value), the single positional path, or an
-    /// invalid token (unknown flag, extra positional, missing/invalid value) — each a usage error.
+    /// invalid token (unknown flag, extra positional, missing/invalid value) - each a usage error.
     /// </summary>
     private static CliStatus ConsumeValueOrPath(Builder b, string[] args, ref int i)
     {
@@ -83,13 +83,13 @@ public static class CliArgs
         {
             // Reject an unrecognized flag-looking token rather than silently treating it as the
             // path. Swallowing a typo'd flag (e.g. `--fail-no` for `--fail-on`) would drop the CI
-            // gate and let a dirty repo exit 0 — a silent correctness failure. Usage error path.
+            // gate and let a dirty repo exit 0 - a silent correctness failure. Usage error path.
             if (args[i].StartsWith('-'))
             {
                 Console.Error.WriteLine($"unknown option: '{args[i]}'");
                 return CliStatus.UsageError;
             }
-            // Extra positional tokens (beyond the path) are a usage error — a de-dashed gate
+            // Extra positional tokens (beyond the path) are a usage error - a de-dashed gate
             // flag (e.g. `fail-on severity=high`) would otherwise be silently dropped,
             // configuring no gate and letting a dirty repo exit 0.
             if (b.Path is not null)
@@ -105,8 +105,8 @@ public static class CliArgs
             Console.Error.WriteLine($"missing value for option: '{args[i - 1]}'");
             return CliStatus.UsageError;
         }
-        // Reject a valued flag that would consume another known flag as its value — e.g.
-        // `--exclude --fail-on …` would swallow `--fail-on` as the glob, silently dropping
+        // Reject a valued flag that would consume another known flag as its value - e.g.
+        // `--exclude --fail-on...` would swallow `--fail-on` as the glob, silently dropping
         // the CI gate and letting a dirty repo exit 0.
         if (args[i].StartsWith("--") && AllKnownFlags.Contains(args[i]))
         {
@@ -208,7 +208,7 @@ public static class CliArgs
 
     /// <summary>
     /// Parses one <c>--fail-on key=value</c> spec into the builder. Two forms share the parser:
-    /// <c>severity=&lt;critical|high|moderate|low|info&gt;</c> (the unified gate — trip on any diagnosis
+    /// <c>severity=&lt;critical|high|moderate|low|info&gt;</c> (the unified gate - trip on any diagnosis
     /// at-or-above the level) and <c>&lt;metric&gt;=&lt;number&gt;</c> (the per-metric threshold gate).
     /// Returns false (a usage error) for an unknown key, a bad severity level, or a non-numeric metric.
     /// </summary>
@@ -228,7 +228,7 @@ public static class CliArgs
 
         if (!FailOnMetrics.Contains(key)) return false;
         // Use InvariantCulture so `mi=20.5` parses correctly on comma-decimal locales (de-DE,
-        // fr-FR, …). Also reject NaN/Infinity — a gate threshold of NaN always evaluates false,
+        // fr-FR,...). Also reject NaN/Infinity - a gate threshold of NaN always evaluates false,
         // meaning the gate can never trip and a dirty repo silently exits 0.
         if (!double.TryParse(value, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var number)

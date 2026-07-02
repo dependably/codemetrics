@@ -46,9 +46,9 @@ public class CliArgsExtraTests
     public void ValuedOptionWithoutValueIsUsageError()
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "p", "--json" }).Status);
 
-    // With issue #10a the parser no longer silently discards extra positional tokens.
+    // With the parser no longer silently discards extra positional tokens.
     // A de-dashed gate flag (`codemetrics /repo fail-on severity=high`) dropped the gate and
-    // exited 0 — now it is a usage error so the operator is told what went wrong.
+    // exited 0 - now it is a usage error so the operator is told what went wrong.
     [Fact]
     public void SecondPositionalIsUnexpectedArgument()
         => Assert.Equal(CliStatus.UsageError, CliArgs.Parse(new[] { "first", "second" }).Status);
@@ -72,7 +72,7 @@ public class CliArgsExtraTests
         Assert.Contains("--fail-on", sw.ToString());
     }
 
-    // Issue #10a: extra positional tokens after the path are a usage error. A de-dashed gate flag
+    // extra positional tokens after the path are a usage error. A de-dashed gate flag
     // (`codemetrics /repo fail-on severity=high`) silently dropped the gate and exited 0 because
     // `fail-on` and `severity=high` were swallowed as second positionals. Now they are usage
     // errors so the operator is told what went wrong.
@@ -86,8 +86,8 @@ public class CliArgsExtraTests
         => Assert.Equal(CliStatus.UsageError,
             CliArgs.Parse(new[] { "/repo", "severity=high" }).Status);
 
-    // Issue #10b: a valued flag consuming another known flag as its value silently dropped the
-    // CI gate — e.g. `--exclude --fail-on cyclomatic=1` made `--fail-on` the glob, then
+    // a valued flag consuming another known flag as its value silently dropped the
+    // CI gate - e.g. `--exclude --fail-on cyclomatic=1` made `--fail-on` the glob, then
     // `cyclomatic=1` became a dropped positional, so the gate was never armed.
     [Fact]
     public void ExcludeConsumingFailOn_IsUsageError()
@@ -109,7 +109,7 @@ public class CliArgsExtraTests
         => Assert.Equal(CliStatus.UsageError,
             CliArgs.Parse(new[] { "/repo", "--exclude", "--no-semantic" }).Status);
 
-    // Issue #12b: `--exclude ""` matches every path (Contains("") is always true), so zero files
+    // `--exclude ""` matches every path (Contains("") is always true), so zero files
     // are analyzed and the run exits 0 "clean". An empty or whitespace-only glob is a usage error.
     [Theory]
     [InlineData("")]   // empty string

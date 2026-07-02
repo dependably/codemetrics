@@ -31,13 +31,13 @@ public sealed record TypeMetric(
     int Lcom4,
     double AverageMaintainabilityIndex,
     // Appended (JSON-stable): the number of interfaces this type *directly* declares in its base list
-    // (from INamedTypeSymbol.Interfaces — not the transitive AllInterfaces, so inherited/base-interface
+    // (from INamedTypeSymbol.Interfaces - not the transitive AllInterfaces, so inherited/base-interface
     // interfaces are not double-counted). A type mandated to implement many framework interfaces (e.g. an
-    // ASP.NET Identity store implementing IUserPasswordStore + IUserEmailStore + … ) has a by-construction
+    // ASP.NET Identity store implementing IUserPasswordStore + IUserEmailStore +...) has a by-construction
     // high LCOM4: each interface-mandated one-liner that operates on a parameter rather than instance state
-    // is its own union-find component. The low-cohesion diagnosis uses this to down-rate that adapter shape
-    // (issue #25). Error-type interfaces (unresolved framework contracts under the reference-free
-    // compilation) are intentionally counted — the adapter shape is exactly "implements many external
+    // is its own union-find component. The low-cohesion diagnosis uses this to down-rate that adapter shape.
+    // Error-type interfaces (unresolved framework contracts under the reference-free
+    // compilation) are intentionally counted - the adapter shape is exactly "implements many external
     // interfaces". Defaults to 0 so existing positional constructions stay valid.
     int InterfaceCount = 0);
 
@@ -68,7 +68,7 @@ public sealed record RepoSummary(
 
 /// <summary>
 /// Pre-sorted "worst offender" method tables for the console report. The full per-method list is
-/// never materialized in memory — it is streamed straight to JSON output as it is computed — so the
+/// never materialized in memory - it is streamed straight to JSON output as it is computed - so the
 /// console path keeps only these bounded top-N slices.
 /// </summary>
 public sealed record OffenderTables(

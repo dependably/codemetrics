@@ -6,24 +6,24 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace CodeMetrics;
 
 // S109 (magic numbers): the residual literals here are rounding precision (Math.Round(x, 2)), the
-// diagnoses candidate-pool floor (Math.Max(50, top)) and similar — accepted in place rather than
+// diagnoses candidate-pool floor (Math.Max(50, top)) and similar - accepted in place rather than
 // risk an edit to this dense, memory-tuned file (CLAUDE.md), mirroring the existing OP004 exemption.
 #pragma warning disable S109
 
 /// <summary>
 /// Analyzes a repository or a single file. The design splits two tiers that scale very differently:
-///
-///   - Syntactic metrics (cyclomatic, cognitive, Halstead, SLOC, MI) need only a single file's syntax
-///     tree. They are computed in a parallel pass and streamed straight out, so they scale to
-///     effectively unbounded repositories with bounded memory.
-///   - Semantic metrics (coupling, inheritance depth, LCOM4, namespace numbers) need cross-file type
-///     resolution, so they require one <see cref="CSharpCompilation"/> over every tree. To keep Roslyn's
-///     exact precision we keep that compilation, but we never pin <see cref="SemanticModel"/>s: each
-///     tree's model is used to extract compact string/symbol facts and then released, so memory is
-///     dominated by the parsed trees alone rather than by every model's bound-node cache.
-///
-/// <c>--no-semantic</c> skips the compilation entirely and runs only the syntactic tier — constant
-/// memory, no trees-resident ceiling — for repositories too large for the semantic pass.
+//
+/// Syntactic metrics (cyclomatic, cognitive, Halstead, SLOC, MI) need only a single file's syntax
+/// tree. They are computed in a parallel pass and streamed straight out, so they scale to
+/// effectively unbounded repositories with bounded memory.
+/// Semantic metrics (coupling, inheritance depth, LCOM4, namespace numbers) need cross-file type
+/// resolution, so they require one <see cref="CSharpCompilation"/> over every tree. To keep Roslyn's
+/// exact precision we keep that compilation, but we never pin <see cref="SemanticModel"/>s: each
+/// tree's model is used to extract compact string/symbol facts and then released, so memory is
+/// dominated by the parsed trees alone rather than by every model's bound-node cache.
+//
+/// <c>--no-semantic</c> skips the compilation entirely and runs only the syntactic tier - constant
+/// memory, no trees-resident ceiling - for repositories too large for the semantic pass.
 /// </summary>
 public static class RepositoryAnalyzer
 {
@@ -36,7 +36,7 @@ public static class RepositoryAnalyzer
     /// <summary>
     /// File-count above which the semantic tier is expensive enough that <c>--no-semantic</c> is worth
     /// suggesting. The semantic pass keeps one compilation over every tree resident (heavy on huge
-    /// repos); <c>--no-semantic</c> is constant-memory. Hint only — it never changes which tier runs.
+    /// repos); <c>--no-semantic</c> is constant-memory. Hint only - it never changes which tier runs.
     /// </summary>
     private const int NoSemanticHintFileThreshold = 5000;
 
@@ -107,7 +107,7 @@ public static class RepositoryAnalyzer
     {
         var (trees, counters) = ParseTrees(options);
 
-        // UX hint (stderr only — stdout must stay clean for JSON): on a large repo the semantic tier is
+        // UX hint (stderr only - stdout must stay clean for JSON): on a large repo the semantic tier is
         // heavy (one compilation over every tree); point the user at the constant-memory escape hatch.
         // Hint only: it does not change the tier, the result, or the exit code.
         if (ShouldSuggestNoSemantic(trees.Count, options.NoSemantic))
@@ -273,8 +273,8 @@ public static class RepositoryAnalyzer
         var typeName = decl.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text
                        ?? "<global>";
         // Walk every enclosing namespace declaration and join outermost-first so nested-block namespaces
-        // (`namespace A { namespace B { … } }`) yield "A.B" — matching the semantic side's
-        // ContainingNamespace.ToDisplayString(); FirstOrDefault would drop the outer "A" and record "B".
+        // (`namespace A { namespace B {... } }`) yield "A.B" - matching the semantic side's
+        // ContainingNamespace.ToDisplayString; FirstOrDefault would drop the outer "A" and record "B".
         var nsSegments = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
             .Select(n => n.Name.ToString()).Reverse().ToList();
         var ns = nsSegments.Count > 0 ? string.Join(".", nsSegments) : "<global>";
@@ -329,10 +329,10 @@ public static class RepositoryAnalyzer
             CollectLcom(data, typeNode, model, sym);
         }
 
-        // Register in-repo enum/delegate declarations into the type table (issue #20). These are not
+        // Register in-repo enum/delegate declarations into the type table. These are not
         // TypeDeclarationSyntax, so the loop above skipped them and the repo boundary (inRepo = the type
         // keys) never saw them: a class referencing a repo enum counted it in ClassCoupling (it passes the
-        // SpecialType.None filter) but NOT in InRepoCoupling — the actionable number per CLAUDE.md — and
+        // SpecialType.None filter) but NOT in InRepoCoupling - the actionable number per CLAUDE.md - and
         // the namespace Ca/Ce graph and typeCount undercounted. We register a lightweight TypeData
         // carrying only identity/namespace/kind/SLOC. LCOM4/DIT/coupling are meaningless for these kinds,
         // so they stay at their zero defaults (no LcomMethods, no ReferencedKeys, no base chain walked).
@@ -343,8 +343,8 @@ public static class RepositoryAnalyzer
     /// <summary>
     /// Registers an enum/delegate (or any declaration whose symbol is an <see cref="INamedTypeSymbol"/>)
     /// into the type table for the repo-boundary/coupling/namespace graph only. Deliberately omits
-    /// LCOM4 members, coupling references, and the inheritance walk — those are meaningless for enums and
-    /// delegates (issue #20).
+    /// LCOM4 members, coupling references, and the inheritance walk - those are meaningless for enums and
+    /// delegates.
     /// </summary>
     private static void RegisterLightweightType(
         SyntaxNode node, SemanticModel model, string filePath, Dictionary<string, TypeData> types)
@@ -376,42 +376,42 @@ public static class RepositoryAnalyzer
         data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
         // Explicit INSTANCE, NON-CONST fields only. A const or static field is not per-instance state and
         // creates no shared state between instance methods, so it can neither raise LCOM4 nor make a class a
-        // god class — counting it defeats the `FieldCount >= 1` stateless guard (issue #24/#25 follow-up):
-        // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`)
-        // would otherwise report FieldCount 4 and stay flagged, exactly the stateless startup-façade
+        // god class - counting it defeats the `FieldCount >= 1` stateless guard:
+        // a startup-extensions class (an `internal static class` whose only fields are 4 `private const int`)
+        // would otherwise report FieldCount 4 and stay flagged, exactly the stateless startup-facade
         // category the guard exists to exclude.
         int fieldCount = sym.GetMembers().OfType<IFieldSymbol>()
             .Count(f => !f.IsImplicitlyDeclared && !f.IsStatic && !f.IsConst);
-        // ...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
+        //...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
         // backing fields) but surface only as IsImplicitlyDeclared symbols the field count above filters
-        // out. A DI-injection primary ctor (`class Handler(IDep dep, ...)`) is exactly the stateful shape
-        // the god-class guard (issue #24) must NOT exclude as "stateless" — 5 real god classes in
-        // dependably-community (NpmTarballHandler, NuGetPublishHandler, PyPi*Handler/Fetcher) were dropped
+        // out. A DI-injection primary ctor (`class Handler(IDep dep,...)`) is exactly the stateful shape
+        // the god-class guard must NOT exclude as "stateless" - real DI-handler classes written with
+        // primary constructors were dropped
         // because they carry their injected deps as primary-ctor params rather than `private readonly`
         // fields. Positional RECORDS are deliberately excluded: `record Foo(int A, int B)` exposes its
         // primary-ctor params as PUBLIC properties (public API surface, not injected private state), and
-        // records aren't god-class candidates — so only class/struct primary ctors count as captured state.
+        // records aren't god-class candidates - so only class/struct primary ctors count as captured state.
         if (node is ClassDeclarationSyntax or StructDeclarationSyntax && node.ParameterList is { } primaryCtor)
             fieldCount += primaryCtor.Parameters.Count;
         // Max-merge (NOT last-write-wins): a primary ctor can be declared on only one partial declaration,
         // and when two partials of one type land on the SAME thread (always true for partials in ONE file)
-        // PopulateDeclFacts runs twice on this same TypeData — a plain assignment would let the non-primary-
+        // PopulateDeclFacts runs twice on this same TypeData - a plain assignment would let the non-primary-
         // ctor partial's lower count clobber the primary-ctor count. The cross-thread max-merge in
         // TypeData.Merge handles the multi-file case; this handles the same-thread case.
         data.FieldCount = Math.Max(data.FieldCount, fieldCount);
 
-        // Directly-declared interfaces only (sym.Interfaces, this type's own base list) — NOT the transitive
+        // Directly-declared interfaces only (sym.Interfaces, this type's own base list) - NOT the transitive
         // sym.AllInterfaces, which would fold in every base-interface a listed interface extends and every
         // interface a base class implements, over-counting the "adapter shape". Error-type interfaces
         // (unresolved framework contracts under the reference-free compilation) are counted on purpose: the
-        // whole point is a type mandated to implement many *external* framework interfaces (issue #25).
+        // whole point is a type mandated to implement many *external* framework interfaces.
         //
         // +1 for an error-type BaseType: under the reference-free compilation Roslyn binds the FIRST
         // unresolved entry in a class's base list as the base CLASS (an error-type sym.BaseType), NOT an
-        // interface — so a class implementing N unresolved external interfaces reports sym.Interfaces.Length
-        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore, ... (6 unresolved)` would
-        // report InterfaceCount 5, and a genuine 4-external-interface adapter would report 3 — below the
-        // InterfaceAdapterFloor (4), defeating the #25 exemption. A class deriving from an unresolved base
+        // interface - so a class implementing N unresolved external interfaces reports sym.Interfaces.Length
+        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore,... (6 unresolved)` would
+        // report InterfaceCount 5, and a genuine 4-external-interface adapter would report 3 - below the
+        // InterfaceAdapterFloor (4), defeating the exemption. A class deriving from an unresolved base
         // class is indistinguishable from one implementing an unresolved interface here, and erring toward
         // exemption (many external framework contracts) matches the rule's intent, so count the error-type
         // base toward the interface count.
@@ -429,7 +429,7 @@ public static class RepositoryAnalyzer
 
         // Count this type's own lines only: subtract every directly-nested type-like declaration's span
         // so a nested type's lines are attributed to the nested type alone, not double-counted here too
-        // (issue #14). Deeper nesting is handled transitively — each level subtracts its direct children.
+        //. Deeper nesting is handled transitively - each level subtracts its direct children.
         int sloc = SourceLines.Sloc(node)
             - node.Members.Where(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
                           .Sum(m => SourceLines.Sloc(m));
@@ -454,9 +454,9 @@ public static class RepositoryAnalyzer
         }
 
         // Descend through this type's own members but STOP at any nested type-like declaration
-        // (class/struct/interface/record/enum/delegate). A nested type is its own coupling entry —
+        // (class/struct/interface/record/enum/delegate). A nested type is its own coupling entry -
         // walking its whole subtree attributed its references to the enclosing type too, inflating the
-        // outer type's ClassCoupling/InRepoCoupling (issue #14). This mirrors the direct-member scoping
+        // outer type's ClassCoupling/InRepoCoupling. This mirrors the direct-member scoping
         // that CollectLcom and Rollup already use, and Visual Studio's nested-type coupling convention.
         foreach (var child in node.DescendantNodes(
             n => n == node || (n is not BaseTypeDeclarationSyntax and not DelegateDeclarationSyntax)))
@@ -504,7 +504,7 @@ public static class RepositoryAnalyzer
                 // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
                 // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
                 // Helper<T>. Without this, member-sharing and self-call edges through generics were
-                // silently dropped, inflating LCOM4 (issue #13). The declared symbols indexed in Lcom4()
+                // silently dropped, inflating LCOM4. The declared symbols indexed in Lcom4
                 // are original definitions, so we key edges the same way.
                 switch (target)
                 {
@@ -627,7 +627,7 @@ public static class RepositoryAnalyzer
         var members = new Dictionary<string, HashSet<string>>();
         var counts = new Dictionary<string, int>();
         var abstractCounts = new Dictionary<string, int>();
-        // Per-namespace "every member is a data holder" flag (options/DTO bag → exempt from zone-of-pain).
+        // Per-namespace "every member is a data holder" flag (options/DTO bag -> exempt from zone-of-pain).
         var dataOnly = new Dictionary<string, bool>();
         // Source types that live in test code. They referrers are excluded from *production* afferent
         // coupling (Ca): the tool already treats test code as non-actionable for diagnoses, and test
@@ -685,7 +685,7 @@ public static class RepositoryAnalyzer
     /// <summary>
     /// In-repo *production* types outside <paramref name="ns"/> that depend on a type in
     /// <paramref name="ns"/> (Ca). Test-code referrers (<paramref name="testKeys"/>) are excluded so Ca
-    /// measures production fan-in only — consistent with the diagnosis layer, which treats test code as
+    /// measures production fan-in only - consistent with the diagnosis layer, which treats test code as
     /// non-actionable. This changes the raw <see cref="NamespaceMetric.AfferentCoupling"/> (and the
     /// derived Instability / DistanceFromMainSequence) to a production-only number.
     /// </summary>
@@ -760,7 +760,7 @@ public static class RepositoryAnalyzer
             return Array.Empty<string>();
 
         // IgnoreInaccessible=true so a single unreadable subdirectory is skipped rather than throwing
-        // mid-iteration and aborting the whole run — consistent with the per-file read-failure resilience.
+        // mid-iteration and aborting the whole run - consistent with the per-file read-failure resilience.
         // AttributesToSkip=0 (the constructor default is Hidden|System) so that on Unix, `.cs` sources
         // living under a dot-prefixed directory (which is Hidden there) are still analyzed rather than
         // silently vanishing; genuine build/vcs dirs are dropped by IsExcluded, not by the OS hidden bit.
@@ -778,9 +778,9 @@ public static class RepositoryAnalyzer
 
     /// <summary>
     /// Repo-relative, forward-slashed form of a discovered file, for portable JSON <c>File</c>/location
-    /// and — crucially — for exclusion and test-context matching that must not reach *above* the analysis
-    /// root. Matching the raw absolute path let an ancestor segment (a checkout under <c>/…/packages/</c>
-    /// or <c>/…/test/</c>) exclude or test-suppress the entire repo. When <paramref name="root"/> is a
+    /// and - crucially - for exclusion and test-context matching that must not reach *above* the analysis
+    /// root. Matching the raw absolute path let an ancestor segment (a checkout under <c>/.../packages/</c>
+    /// or <c>/.../test/</c>) exclude or test-suppress the entire repo. When <paramref name="root"/> is a
     /// single <c>.cs</c> file the base is its directory, so the result is the bare file name.
     /// </summary>
     private static string RelativePath(string root, string file)
@@ -792,7 +792,7 @@ public static class RepositoryAnalyzer
     private static bool IsExcluded(string file, string root, IReadOnlyList<string> excludes)
     {
         // Match on the path relative to the analysis root (with a leading slash so a top-level `bin/`
-        // still matches the `/bin/` markers) — never the absolute path, whose ancestors are not the repo.
+        // still matches the `/bin/` markers) - never the absolute path, whose ancestors are not the repo.
         var p = "/" + RelativePath(root, file);
         if (DefaultExcludes.Any(p.Contains)) return true;
 
@@ -929,10 +929,10 @@ public static class RepositoryAnalyzer
         private readonly IReadOnlyDictionary<string, double> _failOn;
 
         // Fully-ordered priority for the flagged-diagnoses heap: severity band, then a metric magnitude,
-        // then a file/line tiebreak — so which methods survive the eviction boundary is input-determined,
+        // then a file/line tiebreak - so which methods survive the eviction boundary is input-determined,
         // not a product of Parallel.ForEach scheduling. The heap evicts its minimum, so lower severity /
         // lower magnitude sort "smaller" (evicted first); the file/line comparison is reversed so the
-        // *higher* file/line is evicted first, keeping the lower one — mirroring Flagged()'s ascending
+        // *higher* file/line is evicted first, keeping the lower one - mirroring Flagged's ascending
         // File/StartLine display tiebreak.
         private static readonly IComparer<(int Severity, int Magnitude, string File, int Line)> FlaggedOrder =
             Comparer<(int Severity, int Magnitude, string File, int Line)>.Create((a, b) =>
@@ -950,13 +950,13 @@ public static class RepositoryAnalyzer
             => ((int)FlaggedBand(m), m.Cyclomatic + m.Cognitive, m.File, m.StartLine);
 
         // The severity component of the retention key must mirror the *flagging power* of
-        // Diagnostics.ShouldFlag / Diagnostics.ForMethod, not just Diagnostics.MethodSeverity —
+        // Diagnostics.ShouldFlag / Diagnostics.ForMethod, not just Diagnostics.MethodSeverity -
         // otherwise a clean-metric but param-heavy method (which ShouldFlag admits via
         // `ParameterBand >= Low`, and for which ForMethod yields a `long-parameter-list` diagnosis)
         // scores band None here and is evicted before BuildDiagnoses in any repo with >= max(50,top)
         // Medium+ methods, silently dropping its finding. Fold in the parameter-implied band so the
         // method is retained at the band it will actually be diagnosed at. Parameter thresholds are
-        // owned by Diagnostics.ParameterBand — update there and all callers stay in sync automatically.
+        // owned by Diagnostics.ParameterBand - update there and all callers stay in sync automatically.
         private static Severity FlaggedBand(MethodMetric m)
             => Diagnostics.Max(Diagnostics.MethodSeverity(m), Diagnostics.ParameterBand(m.Parameters));
 
@@ -965,7 +965,7 @@ public static class RepositoryAnalyzer
             _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
             _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
             _byLowestMi = new TopN(top, m => m.MaintainabilityIndex, largest: false);
-            // Candidate pool for method-level diagnoses — keep the worst few dozen by composite priority.
+            // Candidate pool for method-level diagnoses - keep the worst few dozen by composite priority.
             _flagged = new TopNComposite<(int, int, string, int)>(Math.Max(50, top), FlaggedKey, FlaggedOrder);
             _failOn = failOn;
         }

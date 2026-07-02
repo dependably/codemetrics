@@ -1,6 +1,6 @@
 namespace CodeMetrics;
 
-// S109 (magic numbers): this file IS the interpretation layer — the per-metric severity-band edges
+// S109 (magic numbers): this file IS the interpretation layer - the per-metric severity-band edges
 // and rule thresholds ARE the domain model (CLAUDE.md: "Thresholds live here; tune them here").
 // Naming each band edge would obscure, not clarify, the tables, so the literals are kept in place.
 #pragma warning disable S109
@@ -8,7 +8,7 @@ namespace CodeMetrics;
 /// <summary>
 /// Turns raw metrics into interpreted conclusions: per-metric severity bands, and a small rules
 /// engine that emits *named* diagnoses by combining metrics (a single high number is rarely a smell;
-/// the intersections are). Thresholds are deliberately conservative published defaults — tune here.
+/// the intersections are). Thresholds are deliberately conservative published defaults - tune here.
 /// </summary>
 public static class Diagnostics
 {
@@ -65,16 +65,16 @@ public static class Diagnostics
         _ => Severity.None,
     };
 
-    /// <summary>The worst per-metric band for a method — drives method ranking and the flagged-method list.</summary>
+    /// <summary>The worst per-metric band for a method - drives method ranking and the flagged-method list.</summary>
     public static Severity MethodSeverity(MethodMetric m)
         => Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex), Nesting(m.MaxNesting));
 
     /// <summary>
     /// Severity implied by a method's raw parameter count alone. Returns <see cref="Severity.Medium"/>
-    /// for 10+ parameters, <see cref="Severity.Low"/> for 7–9, and <see cref="Severity.None"/> below
+    /// for 10+ parameters, <see cref="Severity.Low"/> for 7-9, and <see cref="Severity.None"/> below
     /// that. This is the single authoritative source for the long-parameter-list thresholds; callers
     /// in <see cref="ShouldFlag"/>, <see cref="ForMethod"/>, and
-    /// <c>RepositoryAnalyzer.FlaggedBand</c> all delegate here so the ≥7 / ≥10 edges cannot drift.
+    /// <c>RepositoryAnalyzer.FlaggedBand</c> all delegate here so the >=7 / >=10 edges cannot drift.
     /// </summary>
     public static Severity ParameterBand(int parameters) => parameters switch
     {
@@ -93,8 +93,8 @@ public static class Diagnostics
     /// Test-context methods are rejected up front: <see cref="ForMethod"/> already returns null for
     /// them (test classes legitimately have high complexity), so admitting them would only let complex
     /// test methods occupy slots in the bounded flagged heap and evict a real production finding before
-    /// it is diagnosed. Gating here is diagnosis-preserving — every method excluded here would have
-    /// yielded no diagnosis anyway — while it frees the pool for production offenders.
+    /// it is diagnosed. Gating here is diagnosis-preserving - every method excluded here would have
+    /// yielded no diagnosis anyway - while it frees the pool for production offenders.
     /// <c>m.File</c> is repo-relative, matching what <see cref="IsTestContext"/> expects.
     /// </summary>
     public static bool ShouldFlag(MethodMetric m)
@@ -113,8 +113,8 @@ public static class Diagnostics
 
     // NOTE: <paramref name="file"/> must be the path *relative to the analysis root* (as stored in
     // MethodMetric.File / TypeMetric.File). Matching an absolute path let an ancestor segment above the
-    // root (a checkout under "/home/runner/test/…") classify the whole repo as test code and silently
-    // suppress every diagnosis — see RepositoryAnalyzer.RelativePath.
+    // root (a checkout under "/home/runner/test/...") classify the whole repo as test code and silently
+    // suppress every diagnosis - see RepositoryAnalyzer.RelativePath.
     public static bool IsTestContext(string file, string ns, string typeName)
     {
         if (IsTestNamespace(ns)
@@ -148,7 +148,7 @@ public static class Diagnostics
         // Flat dispatch table: a high cyclomatic count driven by a big switch / switch-expression,
         // but low cognitive complexity (a switch scores cognitively as ~1) and shallow nesting. It
         // reads as a lookup, not a control-flow maze. Divert it here so cyclomatic *alone* can't
-        // raise a HIGH "complex method" / "unmaintainable hotspot" false alarm — the cognitive
+        // raise a HIGH "complex method" / "unmaintainable hotspot" false alarm - the cognitive
         // metric already says it is easy to follow. (MI < 30 still notes it as merely large.)
         // EXCEPT when maintainability is in the *Critical* band (MI < 10): at that point the method
         // is genuinely unmaintainable regardless of its flat shape, so we do NOT absorb it here and
@@ -161,21 +161,21 @@ public static class Diagnostics
             && m.MaintainabilityIndex >= 10)
             return new Diagnosis("dispatch-table", "Large dispatch table",
                 m.MaintainabilityIndex < 30 ? Severity.Medium : Severity.Low, subject, loc,
-                $"cyclomatic {m.Cyclomatic} but cognitive {m.Cognitive} — flat switch/branch table, not a control-flow hotspot");
+                $"cyclomatic {m.Cyclomatic} but cognitive {m.Cognitive} - flat switch/branch table, not a control-flow hotspot");
 
-        // Unmaintainable hotspot: complex *and* low maintainability — the genuinely risky case.
+        // Unmaintainable hotspot: complex *and* low maintainability - the genuinely risky case.
         if ((m.Cyclomatic >= 21 || m.Cognitive >= 25) && m.MaintainabilityIndex < 30)
             return new Diagnosis("complex-hotspot", "Unmaintainable hotspot",
                 Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex)),
                 subject, loc,
                 $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
 
-        // General "complex method" — evaluated BEFORE the deep-nesting / long-parameter-list labels
+        // General "complex method" - evaluated BEFORE the deep-nesting / long-parameter-list labels
         // so a High/Critical-band method reports its true severity instead of being masked by a
         // sub-High specific label (deep-nesting on a nesting-4 method scores only Medium; a long
         // parameter list only Low/Medium). Those specific labels remain reachable below for methods
         // whose overall band is < High. The dispatch-table diversion above still wins for a flat
-        // high-cyclomatic switch, so this does not re-inflate the case MR !6 deliberately quieted.
+        // high-cyclomatic switch, so this does not re-inflate the case the dispatch-table rule deliberately quieted.
         var band = MethodSeverity(m);
         if (band >= Severity.High)
             return new Diagnosis("complex-method", "Complex method", band, subject, loc,
@@ -189,7 +189,7 @@ public static class Diagnostics
         if (m.Parameters >= 7)
             return new Diagnosis("long-parameter-list", "Long parameter list",
                 ParameterBand(m.Parameters), subject, loc,
-                $"{m.Parameters} parameters — consider a parameter object");
+                $"{m.Parameters} parameters - consider a parameter object");
 
         return null;
     }
@@ -200,36 +200,36 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         var loc = System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* actually does a lot of work — and is EITHER internally
+        // God class: depends on much *and* actually does a lot of work - and is EITHER internally
         // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
         //
-        //   * FieldCount >= 1 — LCOM4 and coupling are meaningless for genuinely stateless code (they are
-        //     high by construction), so a class with no INSTANCE state is never a god class regardless of
-        //     its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
-        //     params (RepositoryAnalyzer), so a stateless façade reports FieldCount 0. Without this guard,
-        //     pure DI/startup façades tripped the rule on dependably-community: `ServiceCollectionExtensions`
-        //     (FieldCount 0, coupling 68, LCOM4 6, WMC 29 — env-var/URL branching in wiring methods pushed
-        //     WMC past the composition-root floor) and `AuthStartupExtensions` (a static class whose only
-        //     fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
-        //     stateless classes: a controller carrying injected DI fields (e.g. `TrustAnchorController`,
-        //     which has instance dependency fields) has FieldCount >= 1 and is NOT excluded by it — if it
-        //     also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
-        //     identical guard the low-cohesion rule already carries.
-        //   * InRepoCoupling >= 15 && MethodCount >= 8 — it depends on a lot and has enough surface to
-        //     split.
+        // * FieldCount >= 1 - LCOM4 and coupling are meaningless for genuinely stateless code (they are
+        // high by construction), so a class with no INSTANCE state is never a god class regardless of
+        // its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
+        // params (RepositoryAnalyzer), so a stateless facade reports FieldCount 0. Without this guard,
+        // pure DI/startup facades tripped the rule in the wild: a DI-registration facade
+        // (FieldCount 0, coupling 68, LCOM4 6, WMC 29 - env-var/URL branching in wiring methods pushed
+        // WMC past the composition-root floor) and a startup facade (a static class whose only
+        // fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
+        // stateless classes: a controller carrying injected DI fields (instance dependency fields)
+        // has FieldCount >= 1 and is NOT excluded by it - if it
+        // also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
+        // identical guard the low-cohesion rule already carries.
+        // * InRepoCoupling >= 15 && MethodCount >= 8 - it depends on a lot and has enough surface to
+        // split.
         //
-        // Arm 1 (incohesive) — the WMC>=20 floor distinguishes a real god class from a trivial
+        // Arm 1 (incohesive) - the WMC>=20 floor distinguishes a real god class from a trivial
         // composition root (a `*StartupExtensions` with WMC 9 across 9 methods) that would otherwise
         // pass on high coupling + by-construction high LCOM4. Requires LCOM4 >= 3.
         //
-        // Arm 2 (oversized) — a single shared field (logger/repo) can union every method into 1–2
+        // Arm 2 (oversized) - a single shared field (logger/repo) can union every method into 1-2
         // LCOM4 clusters, welding a genuinely huge multi-responsibility controller below the LCOM4>=3
-        // gate. `MavenController` (WMC 180 — the highest in the repo, above OciController 169 and
-        // CargoController 150) escaped Arm 1 with LCOM4=2 while its structurally identical siblings
-        // Cargo/Rpm/Oci were all flagged. So a very high WMC (>= 150) stands in for incohesion: at
+        // gate. A very large controller (WMC 180, the highest observed, with structurally identical
+        // sibling controllers at 150-169) escaped Arm 1 with LCOM4=2 while those siblings were all
+        // flagged. So a very high WMC (>= 150) stands in for incohesion: at
         // that size the class is doing too much irrespective of field-sharing. The floor is set high
-        // enough to catch only the Maven/Oci/Cargo-class monsters and add no new FPs on the
-        // dependably-community set (mid-size controllers like Org WMC 95 / Auth WMC 82 stay below it).
+        // enough to catch only those very large controllers and add no new FPs on
+        // mid-size controllers (which stay below the oversized-WMC floor at WMC ~82-95).
         var isGodClass = t.FieldCount >= 1 && t.InRepoCoupling >= 15 && t.MethodCount >= 8
             && ((t.Lcom4 >= 3 && t.WeightedMethods >= 20) || t.WeightedMethods >= 150);
         if (isGodClass)
@@ -238,9 +238,9 @@ public static class Diagnostics
                 t.Name, loc,
                 $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
 
-        // Fragile base class: complex and widely inherited — changes ripple to subclasses. This
+        // Fragile base class: complex and widely inherited - changes ripple to subclasses. This
         // measures an ORTHOGONAL axis (inheritance fan-out) from god-class/low-cohesion (cohesion)
-        // and carries a distinct remediation, so it co-fires independently — a type can be both a
+        // and carries a distinct remediation, so it co-fires independently - a type can be both a
         // god class and a fragile base and deserves both conclusions.
         if (t.NumberOfChildren >= 3 && t.WeightedMethods >= 20)
             yield return new Diagnosis("fragile-base", "Fragile base class",
@@ -248,27 +248,27 @@ public static class Diagnostics
                 t.Name, loc,
                 $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
 
-        // Low cohesion on its own (when not already flagged as a god class — both key off LCOM4, so
+        // Low cohesion on its own (when not already flagged as a god class - both key off LCOM4, so
         // low-cohesion stays suppressed behind god-class to avoid a redundant conclusion). LCOM4
         // measures methods sharing instance fields, so it is only meaningful for a class that *has*
-        // state and does real work: a stateless static helper (FieldCount 0 — e.g. BlobKeys,
+        // state and does real work: a stateless static helper (FieldCount 0 - e.g. BlobKeys,
         // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
         // problem. Require instance state and a non-trivial WMC before calling it incohesive.
         //
-        // Framework interface-adapter exemption (issue #25): a type that *directly* implements many
-        // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable —
-        // it is mandated to expose one broad, interface-partitioned surface. The ASP.NET Identity
-        // `DependablyUserStore` / `SystemAdminUserStore` each implement 6 store interfaces
+        // Framework interface-adapter exemption: a type that *directly* implements many
+        // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable -
+        // it is mandated to expose one broad, interface-partitioned surface. For example, an ASP.NET Identity
+        // `UserStore` might implement 6 store interfaces
         // (IUserPasswordStore + IUserEmailStore + IUserTwoFactorStore + IUserAuthenticatorKeyStore +
-        // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of their methods are
+        // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of its methods are
         // interface-mandated one-liners operating on the `user` PARAMETER (`GetUserIdAsync(user) => user.Id`),
         // not instance state, so each is its own LCOM4 component (LCOM4 24). `UserManager<TUser>` requires a
         // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
-        // 4 — high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
+        // 4 - high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
         // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
         // firing. InterfaceCount counts DIRECTLY-declared interfaces plus a +1 correction for an error-type
         // base under the reference-free compilation (RepositoryAnalyzer: sym.Interfaces + error-type
-        // sym.BaseType) — because Roslyn binds the first unresolved base-list entry as the base CLASS, the
+        // sym.BaseType) - because Roslyn binds the first unresolved base-list entry as the base CLASS, the
         // six-interface stores report InterfaceCount 6 (not 5) and a genuine 4-external-interface adapter
         // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
         // inflate it (a resolved base type is not an error type).
@@ -277,7 +277,7 @@ public static class Diagnostics
             && t.InterfaceCount < InterfaceAdapterFloor)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
-                $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");
+                $"LCOM4 {t.Lcom4} - {t.Lcom4} unrelated method clusters; consider splitting");
     }
 
     // Name suffixes that mark a type as a data holder rather than a behavior/logic type. An
@@ -293,8 +293,8 @@ public static class Diagnostics
     /// <summary>
     /// True when a type is shaped like a data holder rather than a logic type: an enum, a type with no
     /// methods (a pure POCO / positional record), or a type whose name carries a data-bag suffix
-    /// (Options/Config/Settings/Dto/Request/Response/Model/Record/Validator/…). Used to recognize an
-    /// options/DTO namespace, which is *supposed* to be concrete and depended on — so it must not be
+    /// (Options/Config/Settings/Dto/Request/Response/Model/Record/Validator/...). Used to recognize an
+    /// options/DTO namespace, which is *supposed* to be concrete and depended on - so it must not be
     /// flagged as architectural rigidity ("introduce abstractions to invert dependencies" is anti-advice
     /// for a config-POCO bag). Deliberately narrow: a single logic-bearing type in a namespace makes it
     /// not data-only, so genuine rigid namespaces (services/controllers/infrastructure) are unaffected.
@@ -302,7 +302,7 @@ public static class Diagnostics
     public static bool LooksLikeDataType(string name, string kind, int methodCount)
     {
         if (kind.Equals("enum", StringComparison.OrdinalIgnoreCase)) return true;
-        if (methodCount == 0) return true; // no behavior — a pure data holder
+        if (methodCount == 0) return true; // no behavior - a pure data holder
         return DataTypeSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal));
     }
 
@@ -310,7 +310,7 @@ public static class Diagnostics
     public static Diagnosis? ForNamespace(NamespaceMetric n)
     {
         if (IsTestNamespace(n.Name)) return null;
-        // Zone of pain: concrete and heavily depended-on, far from the main sequence — hard to change.
+        // Zone of pain: concrete and heavily depended-on, far from the main sequence - hard to change.
         // ConcreteDataOnly exempts an options/DTO-POCO bag (e.g. Dependably.Configuration: OciOptions +
         // OciUpstreamRegistryOptions + OciAuthType enum + OciOptionsValidator): being concrete and widely
         // depended on is the *intended* shape of a config namespace, not rigidity to invert. Ca here is
@@ -321,7 +321,7 @@ public static class Diagnostics
             return new Diagnosis("architectural-rigidity", "Architectural rigidity (zone of pain)",
                 n.DistanceFromMainSequence >= 0.8 ? Severity.High : Severity.Medium,
                 n.Name, n.Name,
-                $"D {n.DistanceFromMainSequence:0.00}, Ca {n.AfferentCoupling}, abstractness {n.Abstractness:0.00} — concrete and widely depended on");
+                $"D {n.DistanceFromMainSequence:0.00}, Ca {n.AfferentCoupling}, abstractness {n.Abstractness:0.00} - concrete and widely depended on");
 
         return null;
     }
@@ -330,8 +330,8 @@ public static class Diagnostics
 
     /// <summary>
     /// Maps a codemetrics band to the canonical Dependably severity-ladder string
-    /// (Low→low, Medium→moderate, High→high, Critical→critical). None collapses to the ladder floor
-    /// (<c>info</c>) but is never emitted — diagnoses always carry at least Low.
+    /// (Low->low, Medium->moderate, High->high, Critical->critical). None collapses to the ladder floor
+    /// (<c>info</c>) but is never emitted - diagnoses always carry at least Low.
     /// </summary>
     public static string SeverityLadder(Severity s) => s switch
     {

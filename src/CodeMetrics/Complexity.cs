@@ -40,8 +40,8 @@ public static class Complexity
                     cyclomatic++;
                     break;
                 // A switch-expression arm is a decision point, but the bare discard arm
-                // (`_ => ...`, no `when`) is the fall-through equivalent of a switch statement's
-                // `default:` label — which is deliberately not counted — so skip it for parity.
+                // (`_ =>...`, no `when`) is the fall-through equivalent of a switch statement's
+                // `default:` label - which is deliberately not counted - so skip it for parity.
                 case SwitchExpressionArmSyntax arm
                     when arm.Pattern is not DiscardPatternSyntax || arm.WhenClause is not null:
                     cyclomatic++;
@@ -50,7 +50,7 @@ public static class Complexity
                 // (ConditionalAccessExpression) are intentionally NOT counted toward cyclomatic
                 // complexity. This is our deliberate decision: McCabe cyclomatic counts control-flow
                 // decision points, and these are null-guard *expression* operators, not decision points.
-                // (An IL-based counter such as Visual Studio's does treat `??` as a branch; we don't —
+                // (An IL-based counter such as Visual Studio's does treat `??` as a branch; we don't -
                 // there is no VS authority for excluding it.) See the golden in ComplexityTests that
                 // pins this exclusion.
                 case BinaryExpressionSyntax b
@@ -60,7 +60,7 @@ public static class Complexity
                     // Cognitive: one increment per run of same-kind && / || operators (see StartsLogicalRun).
                     if (StartsLogicalRun(b)) logicalSequences++;
                     break;
-                // #22: cognitive — one increment per run of same-kind `and`/`or` pattern combinators,
+                // cognitive - one increment per run of same-kind `and`/`or` pattern combinators,
                 // mirroring the `&&`/`||` run logic above (see StartsPatternRun). These are pattern
                 // combinators, not cyclomatic decision points, so they add to cognitive only (no
                 // cyclomatic++).
@@ -82,7 +82,7 @@ public static class Complexity
     // True when this && / || operator begins a fresh run of same-kind operators, so it scores one
     // cognitive increment for the run. SonarSource parity: parenthesized continuations are unwrapped
     // before the same-kind check, so a parenthesised same-operator continuation stays one run (not two)
-    // — the inner operator's syntactic parent is a ParenthesizedExpression, but it continues the run.
+    // the inner operator's syntactic parent is a ParenthesizedExpression, but it continues the run.
     private static bool StartsLogicalRun(BinaryExpressionSyntax b)
     {
         var parent = b.Parent;
@@ -91,7 +91,7 @@ public static class Complexity
         return parent is not BinaryExpressionSyntax p || p.Kind() != b.Kind();
     }
 
-    // #22: True when this `and`/`or` pattern combinator begins a fresh run of same-kind combinators,
+    // True when this `and`/`or` pattern combinator begins a fresh run of same-kind combinators,
     // mirroring StartsLogicalRun and sonar-dotnet's BinaryPatternSyntax handling (IncreaseComplexityByOne
     // once per maximal run). A run such as `x is 1 or 2 or 3` scores +1; a mixed `x is 1 or 2 and 3`
     // scores 2. Parenthesized-pattern continuations are unwrapped before the same-kind parent check so a
@@ -109,18 +109,18 @@ public static class Complexity
     public static int Cognitive(SyntaxNode? body) => Compute(body).Cognitive;
 
     // Embedded statement/expression bodies are dispatched with Walk (not WalkChildren) so a body
-    // that IS itself a control-flow construct — a nested switch-expression, a chained ternary, a
-    // brace-free `while (a) if (b) {}` — is scored. Walk falls through to `default: WalkChildren`
+    // that IS itself a control-flow construct - a nested switch-expression, a chained ternary, a
+    // brace-free `while (a) if (b) {}` - is scored. Walk falls through to `default: WalkChildren`
     // for ordinary blocks, so braced code is unchanged. Matching SonarSource, each construct's
     // condition/header is walked as part of the nested scope (at nesting + 1, the same level as the
     // body): sonar-dotnet does IncreaseComplexityByNestingPlusOne and then visits the whole construct
-    // subtree — condition INCLUDED — at the raised nesting. So control flow hiding inside a condition
-    // (a ternary/lambda in an `if`/loop/`catch when`/`case ... when`/switch test) is both scored and
+    // subtree - condition INCLUDED - at the raised nesting. So control flow hiding inside a condition
+    // (a ternary/lambda in an `if`/loop/`catch when`/`case... when`/switch test) is both scored and
     // nested exactly like the body.
     //
     // BY DESIGN (a scope choice, not a technical impossibility): recursion carries no cognitive
     // increment here. SonarSource's model adds +1 per method in a recursion cycle, and it detects that
-    // PURELY SYNTACTICALLY — a direct self-invocation, matched by identifier name and argument count,
+    // PURELY SYNTACTICALLY - a direct self-invocation, matched by identifier name and argument count,
     // needs no call graph or semantic model. We simply choose not to detect direct self-calls, so
     // recursive methods score one below SonarQube. Documented, deliberately not implemented.
     private sealed class CognitiveWalker
@@ -136,7 +136,7 @@ public static class Complexity
         }
 
         // Walks a control-flow construct's condition/header. Callers pass the raised (nesting + 1)
-        // level so the header is scored inside the construct's nested scope — matching sonar-dotnet,
+        // level so the header is scored inside the construct's nested scope - matching sonar-dotnet,
         // which visits the whole construct (condition INCLUDED) at nesting + 1. Control flow hiding
         // in a condition is thus both scored and nested exactly like the body.
         private void WalkHeader(SyntaxNode? header, int nesting)
@@ -192,7 +192,7 @@ public static class Complexity
                     Walk(cond.WhenFalse, nesting + 1);
                     return;
                 case GotoStatementSyntax:
-                    // #22: match sonar-dotnet (VisitGotoStatement → IncreaseComplexityByNestingPlusOne).
+                    // match sonar-dotnet (VisitGotoStatement -> IncreaseComplexityByNestingPlusOne).
                     // A goto in a nested scope costs 1 + nesting, like every other structural jump
                     // (was a flat +1). We don't walk the goto's children (sonar's base.Visit would):
                     // a goto's only sub-expression is a `goto case <const>` value, and control flow
@@ -201,27 +201,27 @@ public static class Complexity
                     return;
                 case SimpleLambdaExpressionSyntax:
                 case ParenthesizedLambdaExpressionSyntax:
-                    // #22: sonar-dotnet raises nesting only for simple/parenthesized lambdas
-                    // (VisitSimpleLambdaExpression / VisitParenthesizedLambdaExpression → VisitWithNesting).
+                    // sonar-dotnet raises nesting only for simple/parenthesized lambdas
+                    // (VisitSimpleLambdaExpression / VisitParenthesizedLambdaExpression -> VisitWithNesting).
                     WalkChildren(node, nesting + 1);
                     return;
                 case AnonymousMethodExpressionSyntax:
-                    // #22: sonar-dotnet has NO override for `delegate { }` anonymous methods, so
-                    // (unlike lambdas) they do NOT raise nesting — the body is scored at the current
+                    // sonar-dotnet has NO override for `delegate { }` anonymous methods, so
+                    // (unlike lambdas) they do NOT raise nesting - the body is scored at the current
                     // level. Previously grouped with lambdas here, which over-nested delegate bodies.
                     WalkChildren(node, nesting);
                     return;
                 case LocalFunctionStatementSyntax:
-                    // #22 DOCUMENTED DIVERGENCE (static local functions): sonar-dotnet excludes a
+                    // DOCUMENTED DIVERGENCE (static local functions): sonar-dotnet excludes a
                     // `static` local function from the ENCLOSING method's cognitive score
                     // (VisitLocalFunction(visitStaticLocalFunctions: false) skips its subtree), counting
                     // it only when the local function is measured as its own member. We include it.
                     // Matching sonar would mean excluding a static local function from COGNITIVE only,
-                    // while the flat cyclomatic pass — which shares its traversal with the flat
-                    // `&&`/`||`/pattern run pass that feeds this cognitive number — must keep counting
+                    // while the flat cyclomatic pass - which shares its traversal with the flat
+                    // `&&`/`||`/pattern run pass that feeds this cognitive number - must keep counting
                     // it. A cognitive-only exclusion would therefore require threading "inside a static
                     // local function" ancestor state through that separate flat pass: disproportionate
-                    // for a pure attribution edge. Nothing is lost — the static local function is still
+                    // for a pure attribution edge. Nothing is lost - the static local function is still
                     // fully measured as its own separately-enumerated member (see CLAUDE.md), so its
                     // complexity is merely attributed to itself rather than to its parent. Non-static
                     // local functions match sonar exactly (nesting + 1).
@@ -257,7 +257,7 @@ public static class Complexity
             Complexity += 1 + nesting;
             // The whole for-header lives inside the nested scope (sonar visits the entire
             // ForStatement at nesting + 1): declaration, initializers, condition, AND
-            // incrementors — so a ternary/lambda in an incrementor is scored and nested.
+            // incrementors - so a ternary/lambda in an incrementor is scored and nested.
             WalkHeader(f.Declaration, nesting + 1);
             foreach (var init in f.Initializers) WalkHeader(init, nesting + 1);
             WalkHeader(f.Condition, nesting + 1);
@@ -278,9 +278,9 @@ public static class Complexity
             }
         }
 
-        // `case ... when <expr>:` guards live in the nested scope too (sonar visits the whole switch at
-        // nesting + 1) — walk each label's `when` condition. #22: also walk the label's pattern / constant
-        // value so control flow hiding in a constant-expression ternary (`case (true ? 1 : 2):`) is
+        // `case... when <expr>:` guards live in the nested scope too (sonar visits the whole switch at
+        // nesting + 1) - walk each label's `when` condition. Also walk the label's pattern / constant
+        // value so control flow hiding in a constant-expression ternary (`case (true ? 1: 2):`) is
         // scored, matching sonar's base.VisitSwitchStatement which visits the whole label subtree. A
         // normal pattern/constant holds no control flow, so this is a no-op there. The passed nesting is
         // already the raised (switch nesting + 1) level.
@@ -304,7 +304,7 @@ public static class Complexity
             WalkHeader(swe.GoverningExpression, nesting + 1);
             foreach (var arm in swe.Arms)
             {
-                // #22: walk arm.Pattern too (sonar visits the whole arm at nesting + 1), so a
+                // walk arm.Pattern too (sonar visits the whole arm at nesting + 1), so a
                 // constant-expression ternary inside a pattern is scored. No-op for ordinary
                 // patterns, which hold no control flow.
                 WalkHeader(arm.Pattern, nesting + 1);

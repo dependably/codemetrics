@@ -53,7 +53,7 @@ public class MetricsTests
             "}\n";
         var tree = CSharpSyntaxTree.ParseText(src);
         var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().First();
-        // Counted: "void M()", "int x = 1;", "return;" = 3.
+        // Counted: "void M", "int x = 1;", "return;" = 3.
         Assert.Equal(3, SourceLines.Sloc(method));
     }
 
@@ -75,7 +75,7 @@ public class MetricsTests
             "}\n";
         var tree = CSharpSyntaxTree.ParseText(src);
         var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().First();
-        // Counted: "void M()", "int x = 1;", "int y = 2; ...", "return;" = 4. The 3 /* */ lines skip.
+        // Counted: "void M", "int x = 1;", "int y = 2;...", "return;" = 4. The 3 /* */ lines skip.
         Assert.Equal(4, SourceLines.Sloc(method));
     }
 }
