@@ -7,7 +7,7 @@ namespace CodeMetrics;
 
 // S109 (magic numbers): the residual literals here are rounding precision (Math.Round(x, 2)), the
 // diagnoses candidate-pool floor (Math.Max(50, top)) and similar - accepted in place rather than
-// risk an edit to this dense, memory-tuned file (CLAUDE.md), mirroring the existing OP004 exemption.
+// risk an edit to this dense, memory-tuned file (ARCHITECTURE.md), mirroring the existing OP004 exemption.
 #pragma warning disable S109
 
 /// <summary>
@@ -332,7 +332,7 @@ public static class RepositoryAnalyzer
         // Register in-repo enum/delegate declarations into the type table. These are not
         // TypeDeclarationSyntax, so the loop above skipped them and the repo boundary (inRepo = the type
         // keys) never saw them: a class referencing a repo enum counted it in ClassCoupling (it passes the
-        // SpecialType.None filter) but NOT in InRepoCoupling - the actionable number per CLAUDE.md - and
+        // SpecialType.None filter) but NOT in InRepoCoupling - the actionable number per ARCHITECTURE.md - and
         // the namespace Ca/Ce graph and typeCount undercounted. We register a lightweight TypeData
         // carrying only identity/namespace/kind/SLOC. LCOM4/DIT/coupling are meaningless for these kinds,
         // so they stay at their zero defaults (no LcomMethods, no ReferencedKeys, no base chain walked).

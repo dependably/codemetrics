@@ -340,7 +340,7 @@ public class AnalyzerTests
 
     // ---- decision: REGISTER in-repo enum/delegate declarations into the repo boundary.
     // Rationale: ClassCoupling already counts a repo enum/delegate (they pass the SpecialType.None
-    // filter), but InRepoCoupling - "the actionable one" per CLAUDE.md - and namespace Ca/Ce/typeCount
+    // filter), but InRepoCoupling - "the actionable one" per ARCHITECTURE.md - and namespace Ca/Ce/typeCount
     // omitted them because ProcessTypes only visited TypeDeclarationSyntax. That asymmetry silently
     // dropped real in-repo dependencies. We now register a lightweight TypeData (identity/namespace/kind/
     // SLOC only; LCOM4/DIT stay 0 - meaningless for these kinds) so the coupling and namespace graphs see

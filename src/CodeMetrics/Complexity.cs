@@ -222,7 +222,7 @@ public static class Complexity
                     // it. A cognitive-only exclusion would therefore require threading "inside a static
                     // local function" ancestor state through that separate flat pass: disproportionate
                     // for a pure attribution edge. Nothing is lost - the static local function is still
-                    // fully measured as its own separately-enumerated member (see CLAUDE.md), so its
+                    // fully measured as its own separately-enumerated member (see ARCHITECTURE.md), so its
                     // complexity is merely attributed to itself rather than to its parent. Non-static
                     // local functions match sonar exactly (nesting + 1).
                     WalkChildren(node, nesting + 1);

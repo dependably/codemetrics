@@ -25,13 +25,13 @@ dotnet_diagnostic.OP004.severity = none
 # --- Domain threshold tables ----------------------------------------------------
 # Diagnostics.cs is the interpretation layer: per-metric severity bands and rule
 # thresholds. The numbers ARE the domain model (and are deliberately tuned here,
-# per CLAUDE.md "Thresholds live here; tune them here"). Naming each band edge
+# per ARCHITECTURE.md "Thresholds live here; tune them here"). Naming each band edge
 # would obscure, not clarify, the tables.
 [Diagnostics.cs]
 dotnet_diagnostic.OP004.severity = none
 
 # --- Memory-tuned analyzer core -------------------------------------------------
-# CLAUDE.md forbids modifying / decomposing RepositoryAnalyzer.cs (it is
+# ARCHITECTURE.md forbids modifying / decomposing RepositoryAnalyzer.cs (it is
 # intentionally dense and memory-tuned). The few literals it contains (e.g. the
 # 100.0 percentage scale, 0.0/1.0 ratio bounds) are accepted in place rather than
 # risk an edit to this file.
