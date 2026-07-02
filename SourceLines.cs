@@ -28,6 +28,9 @@ public static class SourceLines
         return count == 0 ? 1 : count;
     }
 
+    // Length of a `/*`, `*/`, or `//` comment delimiter, used to step the scanner past one.
+    private const int CommentDelimiterLength = 2;
+
     // Removes comment content from a single line given the running in-block-comment state.
     // String literals are not tracked (a `/*` inside a string is a rare edge that at worst leaves
     // the line counted, never miscounts a real comment line); SLOC is a heuristic.
@@ -42,7 +45,7 @@ public static class SourceLines
                 int close = line.IndexOf("*/", i, StringComparison.Ordinal);
                 if (close < 0) return sb.ToString();          // rest of line is comment
                 inBlockComment = false;
-                i = close + 2;
+                i = close + CommentDelimiterLength;
             }
             else if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '/')
             {
@@ -51,7 +54,7 @@ public static class SourceLines
             else if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '*')
             {
                 inBlockComment = true;
-                i += 2;
+                i += CommentDelimiterLength;
             }
             else
             {

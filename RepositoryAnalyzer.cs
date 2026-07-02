@@ -336,9 +336,8 @@ public static class RepositoryAnalyzer
         // the namespace Ca/Ce graph and typeCount undercounted. We register a lightweight TypeData
         // carrying only identity/namespace/kind/SLOC. LCOM4/DIT/coupling are meaningless for these kinds,
         // so they stay at their zero defaults (no LcomMethods, no ReferencedKeys, no base chain walked).
-        foreach (var node in root.DescendantNodes())
-            if (node is EnumDeclarationSyntax or DelegateDeclarationSyntax)
-                RegisterLightweightType(node, model, filePath, types);
+        foreach (var node in root.DescendantNodes().Where(n => n is EnumDeclarationSyntax or DelegateDeclarationSyntax))
+            RegisterLightweightType(node, model, filePath, types);
     }
 
     /// <summary>
@@ -431,10 +430,9 @@ public static class RepositoryAnalyzer
         // Count this type's own lines only: subtract every directly-nested type-like declaration's span
         // so a nested type's lines are attributed to the nested type alone, not double-counted here too
         // (issue #14). Deeper nesting is handled transitively — each level subtracts its direct children.
-        int sloc = SourceLines.Sloc(node);
-        foreach (var member in node.Members)
-            if (member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
-                sloc -= SourceLines.Sloc(member);
+        int sloc = SourceLines.Sloc(node)
+            - node.Members.Where(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                          .Sum(m => SourceLines.Sloc(m));
         data.Sloc += Math.Max(0, sloc);
     }
 
