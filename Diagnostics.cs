@@ -89,6 +89,10 @@ public static class Diagnostics
     // ---- Test-code detection: test classes legitimately have many independent methods (high LCOM4)
     // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
 
+    // NOTE: <paramref name="file"/> must be the path *relative to the analysis root* (as stored in
+    // MethodMetric.File / TypeMetric.File). Matching an absolute path let an ancestor segment above the
+    // root (a checkout under "/home/runner/test/…") classify the whole repo as test code and silently
+    // suppress every diagnosis — see RepositoryAnalyzer.RelativePath.
     public static bool IsTestContext(string file, string ns, string typeName)
     {
         if (IsTestNamespace(ns)

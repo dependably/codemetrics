@@ -84,7 +84,7 @@ public static class RepositoryAnalyzer
                     return local;
                 }
 
-                var tree = CSharpSyntaxTree.ParseText(source, path: file);
+                var tree = CSharpSyntaxTree.ParseText(source, path: RelativePath(options.Path, file));
                 ProcessMethods(tree.GetRoot(), tree.FilePath, model: null, local, types: null, methodSink);
                 local.TotalSloc += SourceLines.Sloc(tree.GetRoot());
                 local.FileCount++;
@@ -617,7 +617,7 @@ public static class RepositoryAnalyzer
                 continue;
             }
 
-            trees.Add(CSharpSyntaxTree.ParseText(source, path: file));
+            trees.Add(CSharpSyntaxTree.ParseText(source, path: RelativePath(options.Path, file)));
         }
         return (trees, counts);
     }
@@ -638,12 +638,27 @@ public static class RepositoryAnalyzer
             return Array.Empty<string>();
 
         return Directory.EnumerateFiles(path, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !IsExcluded(f, excludes));
+            .Where(f => !IsExcluded(f, path, excludes));
     }
 
-    private static bool IsExcluded(string file, IReadOnlyList<string> excludes)
+    /// <summary>
+    /// Repo-relative, forward-slashed form of a discovered file, for portable JSON <c>File</c>/location
+    /// and — crucially — for exclusion and test-context matching that must not reach *above* the analysis
+    /// root. Matching the raw absolute path let an ancestor segment (a checkout under <c>/…/packages/</c>
+    /// or <c>/…/test/</c>) exclude or test-suppress the entire repo. When <paramref name="root"/> is a
+    /// single <c>.cs</c> file the base is its directory, so the result is the bare file name.
+    /// </summary>
+    private static string RelativePath(string root, string file)
     {
-        var p = file.Replace('\\', '/');
+        var baseDir = Directory.Exists(root) ? root : Path.GetDirectoryName(root) ?? root;
+        return Path.GetRelativePath(baseDir, file).Replace('\\', '/');
+    }
+
+    private static bool IsExcluded(string file, string root, IReadOnlyList<string> excludes)
+    {
+        // Match on the path relative to the analysis root (with a leading slash so a top-level `bin/`
+        // still matches the `/bin/` markers) — never the absolute path, whose ancestors are not the repo.
+        var p = "/" + RelativePath(root, file);
         if (DefaultExcludes.Any(p.Contains)) return true;
 
         var name = Path.GetFileName(file);
