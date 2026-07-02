@@ -795,7 +795,7 @@ public static class RepositoryAnalyzer
             _byCyclomatic.Add(m);
             _byCognitive.Add(m);
             _byLowestMi.Add(m);
-            if (Diagnostics.MethodSeverity(m) >= Severity.Medium) _flagged.Add(m);
+            if (Diagnostics.ShouldFlag(m)) _flagged.Add(m);
             EvalGate(m);
         }
 

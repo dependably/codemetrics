@@ -76,6 +76,87 @@ public class DiagnosticsTests
     public void DeeplyNestedMethod()
         => Assert.Equal("deep-nesting", Diagnostics.ForMethod(Method(nesting: 4))!.Kind);
 
+    // ---- Precedence (#2): the general complex-method band must not be masked by the sub-High
+    // specific labels, and must not re-inflate a flat dispatch table. ----
+
+    [Fact]
+    public void CleanMetricManyParamMethodIsLongParameterList()
+    {
+        // 8 params but otherwise unremarkable metrics (band None): no complexity label applies,
+        // so the long-parameter-list conclusion is the one that fires.
+        var d = Diagnostics.ForMethod(Method(parameters: 8));
+        Assert.NotNull(d);
+        Assert.Equal("long-parameter-list", d!.Kind);
+    }
+
+    [Fact]
+    public void ShouldFlagAdmitsCleanMetricManyParamMethod()
+    {
+        // The _flagged pre-screen (RepositoryAnalyzer) must admit a param-heavy clean-metric method
+        // even though MethodSeverity ignores parameter count — else ForMethod never runs on it.
+        Assert.True(Diagnostics.ShouldFlag(Method(parameters: 7)));
+        Assert.False(Diagnostics.ShouldFlag(Method(parameters: 6, cyclomatic: 3, cognitive: 2, mi: 90)));
+        Assert.True(Diagnostics.ShouldFlag(Method(cyclomatic: 15))); // Medium band still admitted
+    }
+
+    [Fact]
+    public void HighComplexityManyParamMethodIsComplexMethodNotLongParameterList()
+    {
+        // cyclomatic High (25) + cognitive High (25) so it is NOT a flat dispatch table, plus 7
+        // params. The general complex-method (band High) must win over the long-parameter-list label.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 25, cognitive: 25, mi: 100, parameters: 7));
+        Assert.NotNull(d);
+        Assert.Equal("complex-method", d!.Kind);
+        Assert.Equal(Severity.High, d.Severity);
+    }
+
+    [Fact]
+    public void CriticalBandDeeplyNestedMethodIsComplexMethodNotDeepNesting()
+    {
+        // Enrichment case from #2: cyclomatic 55 (Critical), cognitive 20 (Medium — so no
+        // dispatch-table diversion), MI 45 (so no complex-hotspot), nesting 4. Its true band is
+        // Critical; it must report complex-method at Critical, not deep-nesting at Medium.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 55, cognitive: 20, mi: 45, nesting: 4));
+        Assert.NotNull(d);
+        Assert.Equal("complex-method", d!.Kind);
+        Assert.Equal(Severity.Critical, d.Severity);
+    }
+
+    // ---- #4: dispatch-table must not absorb a Critical-MI method. ----
+
+    [Fact]
+    public void LowMiLargeSwitchReachesComplexHotspotNotDispatchTable()
+    {
+        // cyclomatic 100 driven by a flat switch (cognitive 5, nesting 0), but Critical-band MI (5).
+        // The MI < 10 floor stops dispatch-table from absorbing it; it falls through to
+        // complex-hotspot and is rated Critical.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 100, cognitive: 5, mi: 5, nesting: 0));
+        Assert.NotNull(d);
+        Assert.Equal("complex-hotspot", d!.Kind);
+        Assert.Equal(Severity.Critical, d.Severity);
+    }
+
+    [Fact]
+    public void NormalMiLargeSwitchStillDivertsToDispatchTable()
+    {
+        // Same flat shape but healthy MI (50): still a benign dispatch table, not a hotspot.
+        var d = Diagnostics.ForMethod(Method(cyclomatic: 100, cognitive: 5, mi: 50, nesting: 0));
+        Assert.NotNull(d);
+        Assert.Equal("dispatch-table", d!.Kind);
+    }
+
+    // ---- #5: fragile-base co-fires with god-class (orthogonal axes). ----
+
+    [Fact]
+    public void GodClassAndFragileBaseCoFire()
+    {
+        // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30) AND a fragile
+        // base (6 children, WMC 30) must yield both diagnoses — they measure different risks.
+        var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6)).ToList();
+        Assert.Contains(ds, d => d.Kind == "god-class");
+        Assert.Contains(ds, d => d.Kind == "fragile-base");
+    }
+
     [Theory]
     [InlineData("App", "Foo", "src/Foo.cs", false)]
     [InlineData("App", "FooTests", "src/FooTests.cs", true)]
