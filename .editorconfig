@@ -10,7 +10,7 @@ root = true
 # These files ARE the program's console output. Writing to stdout/stderr is their
 # entire purpose, so SAST002 ("Console.WriteLine left in production code") does not
 # apply. Reporters.cs additionally uses fixed column widths / padding for table
-# layout — presentation constants, not domain logic (OP004). Per CLAUDE.md,
+# layout - presentation constants, not domain logic (OP004). Per ARCHITECTURE.md,
 # Reporters.cs is presentation-only and computes no metrics.
 [Cli.cs]
 dotnet_diagnostic.SAST002.severity = none
