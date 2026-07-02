@@ -37,15 +37,33 @@ public static class Complexity
                 case ConditionalExpressionSyntax:
                 case CaseSwitchLabelSyntax:
                 case CasePatternSwitchLabelSyntax:
-                case SwitchExpressionArmSyntax:
                     cyclomatic++;
                     break;
+                // A switch-expression arm is a decision point, but the bare discard arm
+                // (`_ => ...`, no `when`) is the fall-through equivalent of a switch statement's
+                // `default:` label — which is deliberately not counted — so skip it for parity.
+                case SwitchExpressionArmSyntax arm
+                    when arm.Pattern is not DiscardPatternSyntax || arm.WhenClause is not null:
+                    cyclomatic++;
+                    break;
+                // NOTE: `??` / `??=` (CoalesceExpression / CoalesceAssignmentExpression) and `?.`
+                // (ConditionalAccessExpression) are intentionally NOT counted toward cyclomatic
+                // complexity. McCabe cyclomatic counts control-flow decision points; these are
+                // null-guard *expression* operators, and the reference implementations we cross-check
+                // against (Visual Studio, per CLAUDE.md) exclude them too. See the golden in
+                // ComplexityTests that pins this exclusion.
                 case BinaryExpressionSyntax b
                     when b.IsKind(SyntaxKind.LogicalAndExpression)
                       || b.IsKind(SyntaxKind.LogicalOrExpression):
                     cyclomatic++;
                     // Cognitive: one increment per run of same-kind && / || operators.
-                    if (b.Parent is not BinaryExpressionSyntax p || p.Kind() != b.Kind())
+                    // SonarSource parity: unwrap parenthesized continuations before the same-kind
+                    // check, so `a && (b && c)` is one run (not two) — the inner `&&`'s syntactic
+                    // parent is a ParenthesizedExpression, but semantically it continues the run.
+                    var logicalParent = b.Parent;
+                    while (logicalParent is ParenthesizedExpressionSyntax paren)
+                        logicalParent = paren.Parent;
+                    if (logicalParent is not BinaryExpressionSyntax p || p.Kind() != b.Kind())
                         logicalSequences++;
                     break;
             }
@@ -62,6 +80,17 @@ public static class Complexity
 
     public static int Cognitive(SyntaxNode? body) => Compute(body).Cognitive;
 
+    // Embedded statement/expression bodies are dispatched with Walk (not WalkChildren) so a body
+    // that IS itself a control-flow construct — a nested switch-expression, a chained ternary, a
+    // brace-free `while (a) if (b) {}` — is scored. Walk falls through to `default: WalkChildren`
+    // for ordinary blocks, so braced code is unchanged. Each construct's condition/header is walked
+    // too (at the construct's own, un-incremented nesting level) via WalkHeader, so control flow
+    // hiding inside a condition (a ternary/lambda in an `if`/loop/`catch when` test) is not invisible.
+    //
+    // BY DESIGN: recursion carries no cognitive increment here. SonarSource's model adds +1 per
+    // method in a recursion cycle, but that needs cross-method call-graph analysis (the semantic
+    // tier); this walker is per-body and purely syntactic (the reference-free design in CLAUDE.md),
+    // so recursive methods score slightly below SonarQube. Documented, not implemented.
     private sealed class CognitiveWalker
     {
         public int Complexity;
@@ -74,6 +103,14 @@ public static class Complexity
                 Walk(child, nesting);
         }
 
+        // A control-flow construct's condition/header is evaluated at the construct's own level,
+        // so it is walked at the current (un-incremented) nesting — but it IS walked, so nested
+        // control flow inside it still scores.
+        private void WalkHeader(SyntaxNode? header, int nesting)
+        {
+            if (header is not null) Walk(header, nesting);
+        }
+
         private void Walk(SyntaxNode node, int nesting)
         {
             switch (node)
@@ -83,43 +120,55 @@ public static class Complexity
                     return;
                 case ForStatementSyntax f:
                     Complexity += 1 + nesting;
-                    WalkChildren(f.Statement, nesting + 1);
+                    WalkHeader(f.Condition, nesting);
+                    Walk(f.Statement, nesting + 1);
                     return;
                 case ForEachStatementSyntax fe:
                     Complexity += 1 + nesting;
-                    WalkChildren(fe.Statement, nesting + 1);
+                    WalkHeader(fe.Expression, nesting);
+                    Walk(fe.Statement, nesting + 1);
                     return;
                 case ForEachVariableStatementSyntax fev:
                     Complexity += 1 + nesting;
-                    WalkChildren(fev.Statement, nesting + 1);
+                    WalkHeader(fev.Expression, nesting);
+                    Walk(fev.Statement, nesting + 1);
                     return;
                 case WhileStatementSyntax w:
                     Complexity += 1 + nesting;
-                    WalkChildren(w.Statement, nesting + 1);
+                    WalkHeader(w.Condition, nesting);
+                    Walk(w.Statement, nesting + 1);
                     return;
                 case DoStatementSyntax d:
                     Complexity += 1 + nesting;
-                    WalkChildren(d.Statement, nesting + 1);
+                    WalkHeader(d.Condition, nesting);
+                    Walk(d.Statement, nesting + 1);
                     return;
                 case SwitchStatementSyntax sw:
                     Complexity += 1 + nesting;
+                    WalkHeader(sw.Expression, nesting);
                     foreach (var section in sw.Sections)
                         foreach (var stmt in section.Statements)
                             Walk(stmt, nesting + 1);
                     return;
                 case SwitchExpressionSyntax swe:
                     Complexity += 1 + nesting;
+                    WalkHeader(swe.GoverningExpression, nesting);
                     foreach (var arm in swe.Arms)
-                        WalkChildren(arm.Expression, nesting + 1);
+                    {
+                        WalkHeader(arm.WhenClause?.Condition, nesting);
+                        Walk(arm.Expression, nesting + 1);
+                    }
                     return;
                 case CatchClauseSyntax cc:
                     Complexity += 1 + nesting;
-                    if (cc.Block is not null) WalkChildren(cc.Block, nesting + 1);
+                    WalkHeader(cc.Filter?.FilterExpression, nesting);
+                    if (cc.Block is not null) Walk(cc.Block, nesting + 1);
                     return;
                 case ConditionalExpressionSyntax cond:
                     Complexity += 1 + nesting;
-                    WalkChildren(cond.WhenTrue, nesting + 1);
-                    WalkChildren(cond.WhenFalse, nesting + 1);
+                    WalkHeader(cond.Condition, nesting);
+                    Walk(cond.WhenTrue, nesting + 1);
+                    Walk(cond.WhenFalse, nesting + 1);
                     return;
                 case GotoStatementSyntax:
                     Complexity += 1;
@@ -139,7 +188,8 @@ public static class Complexity
         private void ProcessIf(IfStatementSyntax ifs, int nesting, bool isElseIf)
         {
             Complexity += isElseIf ? 1 : 1 + nesting;
-            WalkChildren(ifs.Statement, nesting + 1);
+            WalkHeader(ifs.Condition, nesting);
+            Walk(ifs.Statement, nesting + 1);
 
             if (ifs.Else is null) return;
 
@@ -150,7 +200,7 @@ public static class Complexity
             else
             {
                 Complexity += 1;
-                WalkChildren(ifs.Else.Statement, nesting + 1);
+                Walk(ifs.Else.Statement, nesting + 1);
             }
         }
     }
