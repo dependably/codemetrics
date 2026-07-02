@@ -587,20 +587,31 @@ public static class RepositoryAnalyzer
         var members = new Dictionary<string, HashSet<string>>();
         var counts = new Dictionary<string, int>();
         var abstractCounts = new Dictionary<string, int>();
+        // Per-namespace "every member is a data holder" flag (options/DTO bag → exempt from zone-of-pain).
+        var dataOnly = new Dictionary<string, bool>();
+        // Source types that live in test code. They referrers are excluded from *production* afferent
+        // coupling (Ca): the tool already treats test code as non-actionable for diagnoses, and test
+        // `using` sites outnumber src ~3:1, so counting them overstated production fan-in several-fold.
+        var testKeys = new HashSet<string>();
 
         foreach (var data in types)
         {
             nsByKey[data.TypeKey] = data.Namespace;
+            if (Diagnostics.IsTestContext(data.File, data.Namespace, data.Name))
+                testKeys.Add(data.TypeKey);
             if (!members.TryGetValue(data.Namespace, out var set))
             {
                 set = new HashSet<string>();
                 members[data.Namespace] = set;
                 counts[data.Namespace] = 0;
                 abstractCounts[data.Namespace] = 0;
+                dataOnly[data.Namespace] = true;
             }
             set.Add(data.TypeKey);
             counts[data.Namespace]++;
             if (data.IsAbstract) abstractCounts[data.Namespace]++;
+            if (!Diagnostics.LooksLikeDataType(data.Name, data.Kind, data.MethodCount))
+                dataOnly[data.Namespace] = false;
         }
 
         var result = new List<NamespaceMetric>();
@@ -608,8 +619,8 @@ public static class RepositoryAnalyzer
         foreach (var ns in members.Keys)
         {
             int ce = Efferent(members[ns], ns, edgesFrom, nsByKey).Count;
-            int ca = Afferent(members[ns], ns, edgesFrom, nsByKey).Count;
-            result.Add(NamespaceMetricOf(ns, counts[ns], abstractCounts[ns], ca, ce));
+            int ca = Afferent(members[ns], ns, edgesFrom, nsByKey, testKeys).Count;
+            result.Add(NamespaceMetricOf(ns, counts[ns], abstractCounts[ns], ca, ce, dataOnly[ns]));
         }
 
         return result.OrderBy(n => n.Name).ToList();
@@ -631,14 +642,22 @@ public static class RepositoryAnalyzer
         return efferent;
     }
 
-    /// <summary>In-repo types outside <paramref name="ns"/> that depend on a type in <paramref name="ns"/> (Ca).</summary>
+    /// <summary>
+    /// In-repo *production* types outside <paramref name="ns"/> that depend on a type in
+    /// <paramref name="ns"/> (Ca). Test-code referrers (<paramref name="testKeys"/>) are excluded so Ca
+    /// measures production fan-in only — consistent with the diagnosis layer, which treats test code as
+    /// non-actionable. This changes the raw <see cref="NamespaceMetric.AfferentCoupling"/> (and the
+    /// derived Instability / DistanceFromMainSequence) to a production-only number.
+    /// </summary>
     private static HashSet<string> Afferent(
         HashSet<string> inside, string ns,
-        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey)
+        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey,
+        HashSet<string> testKeys)
     {
         var afferent = new HashSet<string>();
         foreach (var (source, targets) in edgesFrom)
         {
+            if (testKeys.Contains(source)) continue; // test referrers are not production fan-in
             if (!nsByKey.TryGetValue(source, out var sourceNs) || sourceNs == ns) continue;
             if (targets.Any(inside.Contains)) afferent.Add(source);
         }
@@ -646,7 +665,8 @@ public static class RepositoryAnalyzer
     }
 
     /// <summary>Robert Martin's abstractness/instability/distance from afferent + efferent counts.</summary>
-    private static NamespaceMetric NamespaceMetricOf(string ns, int typeCount, int abstractCount, int ca, int ce)
+    private static NamespaceMetric NamespaceMetricOf(
+        string ns, int typeCount, int abstractCount, int ca, int ce, bool concreteDataOnly)
     {
         double instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
         double abstractness = typeCount == 0 ? 0.0 : (double)abstractCount / typeCount;
@@ -655,7 +675,7 @@ public static class RepositoryAnalyzer
         return new NamespaceMetric(
             ns, typeCount, abstractCount,
             Math.Round(abstractness, 2), ca, ce,
-            Math.Round(instability, 2), Math.Round(distance, 2));
+            Math.Round(instability, 2), Math.Round(distance, 2), concreteDataOnly);
     }
 
     // ---- File discovery / references. ----

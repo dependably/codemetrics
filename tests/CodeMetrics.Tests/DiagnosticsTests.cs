@@ -13,6 +13,13 @@ public class DiagnosticsTests
         int fieldCount = 0)
         => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100);
 
+    // A zone-of-pain-shaped namespace by default (D 1.00, Ca 20, abstractness 0.00, 5 types); flip
+    // concreteDataOnly to model an options/DTO bag.
+    private static NamespaceMetric Namespace(string name = "App.Infra", int typeCount = 5, int abstractCount = 0,
+        double abstractness = 0.0, int ca = 20, int ce = 0, double instability = 0.0, double distance = 1.0,
+        bool concreteDataOnly = false)
+        => new(name, typeCount, abstractCount, abstractness, ca, ce, instability, distance, concreteDataOnly);
+
     [Theory]
     [InlineData(5, Severity.None)]
     [InlineData(6, Severity.Low)]
@@ -215,4 +222,38 @@ public class DiagnosticsTests
         Assert.Empty(Diagnostics.ForType(Type(name: "FooTests", inRepo: 20, lcom: 4, methodCount: 10)));
         Assert.Null(Diagnostics.ForMethod(Method(type: "FooTests", cyclomatic: 30, mi: 25)));
     }
+
+    // ---- Zone-of-pain (architectural-rigidity), issue #26. ----
+
+    [Fact]
+    public void ZoneOfPainFiresForLargeConcreteWidelyDependedNamespace()
+    {
+        // A genuine logic namespace (Infrastructure/Security shape): concrete, far from the main
+        // sequence, widely depended-on, many types, and NOT a data bag -> still flagged.
+        var d = Diagnostics.ForNamespace(Namespace(name: "Dependably.Infrastructure",
+            typeCount: 12, ca: 30, abstractness: 0.0, distance: 1.0, concreteDataOnly: false));
+        Assert.NotNull(d);
+        Assert.Equal("architectural-rigidity", d!.Kind);
+    }
+
+    [Fact]
+    public void ZoneOfPainExemptsOptionsDtoBagNamespace()
+    {
+        // Dependably.Configuration shape: same rigid metrics (D 1.00, Ca 13, abstractness 0.00) but all
+        // types are options/DTO/enum/validator -> concreteDataOnly -> exempt (anti-advice suppressed).
+        var d = Diagnostics.ForNamespace(Namespace(name: "Dependably.Configuration",
+            typeCount: 4, ca: 13, abstractness: 0.0, distance: 1.0, concreteDataOnly: true));
+        Assert.Null(d);
+    }
+
+    [Theory]
+    [InlineData("OciOptions", "class", 1, true)]            // Options suffix
+    [InlineData("OciUpstreamRegistryOptions", "class", 2, true)]
+    [InlineData("OciAuthType", "enum", 0, true)]            // enum
+    [InlineData("OciOptionsValidator", "class", 3, true)]   // Validator suffix
+    [InlineData("RegistryEntry", "class", 0, true)]         // method-less POCO
+    [InlineData("RegistryService", "class", 6, false)]      // logic type -> not data
+    [InlineData("BlobStore", "class", 4, false)]
+    public void LooksLikeDataTypeClassifies(string name, string kind, int methods, bool expected)
+        => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
 }

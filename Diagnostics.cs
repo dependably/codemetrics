@@ -256,12 +256,46 @@ public static class Diagnostics
                 $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");
     }
 
+    // Name suffixes that mark a type as a data holder rather than a behavior/logic type. An
+    // options/config/DTO bag is legitimately concrete and widely depended on. Kept here (interpretation
+    // layer) so the vocabulary is tunable alongside the other thresholds.
+    private static readonly string[] DataTypeSuffixes =
+    {
+        "Options", "Option", "Config", "Configuration", "Settings", "Setting",
+        "Dto", "Dtos", "Request", "Response", "Model", "Models", "Record",
+        "Validator", "Args", "Parameters", "Params", "Poco", "Constants",
+    };
+
+    /// <summary>
+    /// True when a type is shaped like a data holder rather than a logic type: an enum, a type with no
+    /// methods (a pure POCO / positional record), or a type whose name carries a data-bag suffix
+    /// (Options/Config/Settings/Dto/Request/Response/Model/Record/Validator/…). Used to recognize an
+    /// options/DTO namespace, which is *supposed* to be concrete and depended on — so it must not be
+    /// flagged as architectural rigidity ("introduce abstractions to invert dependencies" is anti-advice
+    /// for a config-POCO bag). Deliberately narrow: a single logic-bearing type in a namespace makes it
+    /// not data-only, so genuine rigid namespaces (services/controllers/infrastructure) are unaffected.
+    /// </summary>
+    public static bool LooksLikeDataType(string name, string kind, int methodCount)
+    {
+        if (kind.Equals("enum", StringComparison.OrdinalIgnoreCase)) return true;
+        if (methodCount == 0) return true; // no behavior — a pure data holder
+        foreach (var suffix in DataTypeSuffixes)
+            if (name.EndsWith(suffix, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     /// <summary>Namespace-level conclusion, or null. Skips test namespaces and phantom tiny namespaces.</summary>
     public static Diagnosis? ForNamespace(NamespaceMetric n)
     {
         if (IsTestNamespace(n.Name)) return null;
         // Zone of pain: concrete and heavily depended-on, far from the main sequence — hard to change.
-        if (n.DistanceFromMainSequence >= 0.6 && n.AfferentCoupling >= 8 && n.Abstractness < 0.3 && n.TypeCount >= 3)
+        // ConcreteDataOnly exempts an options/DTO-POCO bag (e.g. Dependably.Configuration: OciOptions +
+        // OciUpstreamRegistryOptions + OciAuthType enum + OciOptionsValidator): being concrete and widely
+        // depended on is the *intended* shape of a config namespace, not rigidity to invert. Ca here is
+        // the production-only fan-in (test-namespace referrers are excluded in RepositoryAnalyzer.Afferent),
+        // so the threshold measures real production dependence, not test-using inflation.
+        if (!n.ConcreteDataOnly
+            && n.DistanceFromMainSequence >= 0.6 && n.AfferentCoupling >= 8 && n.Abstractness < 0.3 && n.TypeCount >= 3)
             return new Diagnosis("architectural-rigidity", "Architectural rigidity (zone of pain)",
                 n.DistanceFromMainSequence >= 0.8 ? Severity.High : Severity.Medium,
                 n.Name, n.Name,

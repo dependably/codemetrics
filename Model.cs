@@ -39,7 +39,11 @@ public sealed record NamespaceMetric(
     int AfferentCoupling,
     int EfferentCoupling,
     double Instability,
-    double DistanceFromMainSequence);
+    double DistanceFromMainSequence,
+    // Appended (JSON-stable): true when every type in the namespace is a data holder (enum / method-less
+    // POCO / options|config|dto|validator-suffixed) rather than a logic type. An options/DTO bag is
+    // *supposed* to be concrete and depended on, so it is exempt from the zone-of-pain diagnosis.
+    bool ConcreteDataOnly = false);
 
 public sealed record RepoSummary(
     int Files,

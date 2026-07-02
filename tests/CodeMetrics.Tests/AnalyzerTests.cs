@@ -512,4 +512,48 @@ public class AnalyzerTests
         Assert.Contains(r.Diagnoses,
             d => d.Kind == "long-parameter-list" && d.Detail.Contains("10 parameters"));
     }
+
+    // ---- Issue #26: test-namespace referrers must NOT inflate a production namespace's afferent
+    // coupling (Ca). On the OLD code both the production and the test consumer count -> Ca 2; after the
+    // fix Ca is production-only fan-in -> Ca 1. ----
+    [Fact]
+    public void ProductionAfferentCouplingExcludesTestReferrers()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["src/widget.cs"] = "namespace Prod; public class Widget { public int Value() => 1; }",
+            ["src/consumer.cs"] =
+                "namespace ConsumerNs; public class Consumer { public Prod.Widget Use() => new Prod.Widget(); }",
+            // Test referrer: test namespace AND under tests/ AND *Tests type name.
+            ["tests/widget_tests.cs"] =
+                "namespace Prod.Tests; public class WidgetTests { public Prod.Widget Make() => new Prod.Widget(); }",
+        });
+
+        var prod = r.Namespaces.First(n => n.Name == "Prod");
+        Assert.Equal(1, prod.AfferentCoupling); // only ConsumerNs.Consumer; the test referrer is excluded
+    }
+
+    // ---- Issue #26: an all-options/DTO/enum/validator namespace is marked ConcreteDataOnly (exempt
+    // from the zone-of-pain diagnosis); a logic namespace is not. ----
+    [Fact]
+    public void ConcreteDataOnlyFlagsOptionsBagButNotLogicNamespace()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["opts.cs"] = """
+                namespace App.Configuration;
+                public class OciOptions { public string Url { get; set; } = ""; }
+                public class OciUpstreamRegistryOptions { public string Name { get; set; } = ""; }
+                public enum OciAuthType { None, Basic }
+                public class OciOptionsValidator { public bool Validate(OciOptions o) => o is not null; }
+                """,
+            ["svc.cs"] = """
+                namespace App.Services;
+                public class RegistryService { public int Work() => 1; public int More() => 2; }
+                """,
+        });
+
+        Assert.True(r.Namespaces.First(n => n.Name == "App.Configuration").ConcreteDataOnly);
+        Assert.False(r.Namespaces.First(n => n.Name == "App.Services").ConcreteDataOnly);
+    }
 }
