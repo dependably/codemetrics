@@ -31,10 +31,9 @@ dotnet_diagnostic.OP004.severity = none
 dotnet_diagnostic.OP004.severity = none
 
 # --- Memory-tuned analyzer core -------------------------------------------------
-# ARCHITECTURE.md forbids modifying / decomposing RepositoryAnalyzer.cs (it is
-# intentionally dense and memory-tuned). The few literals it contains (e.g. the
-# 100.0 percentage scale, 0.0/1.0 ratio bounds) are accepted in place rather than
-# risk an edit to this file.
+# RepositoryAnalyzer.cs is intentionally dense and memory-tuned; the few literals
+# it contains (e.g. the 100.0 percentage scale, 0.0/1.0 ratio bounds) are accepted
+# in place rather than risk an edit to this file.
 [RepositoryAnalyzer.cs]
 dotnet_diagnostic.OP004.severity = none
 

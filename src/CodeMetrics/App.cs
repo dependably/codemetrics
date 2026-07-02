@@ -57,7 +57,7 @@ public static class App
             return OperationalErrorExitCode; // bad input path is an operational error
         }
 
-        // Shared.dependably-check config, discovered from the analysis target up to the repo root.
+        // Shared `.dependably-check` config, discovered from the analysis target up to the repo root.
         // CLI options win: --fail-on overrides a config threshold for the same metric; --exclude adds
         // to the config's globs.
         try
@@ -139,7 +139,7 @@ public static class App
     /// <summary>
     /// Runs the analysis, resolves the exit code (gate breach -> 1) BEFORE finishing the JSON so the
     /// envelope's summary.exitCode is the real process code, and finishes every sink. Any exception
-    /// during analysis aborts every sink (disposing writer+stream and deleting the partial.tmp file so
+    /// during analysis aborts every sink (disposing writer+stream and deleting the partial .tmp file so
     /// no corrupt JSON is left at the requested output path) and rethrows to the top-level guard.
     /// </summary>
     private static (AnalysisReport Report, int ExitCode, bool Gated) RunAnalysis(
@@ -162,7 +162,7 @@ public static class App
         }
         catch
         {
-            // Abort every sink: disposes writer+stream and deletes the partial.tmp file.
+            // Abort every sink: disposes writer+stream and deletes the partial .tmp file.
             foreach (var s in sinks)
             {
                 try { s.Dispose(); }

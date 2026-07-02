@@ -38,7 +38,7 @@ codemetrics ./src --format json
 codemetrics ./src --fail-on severity=high
 ```
 
-To run from source without installing: `dotnet run --project src/CodeMetrics -- ./src`.
+To run from source without installing: `dotnet run --project src/CodeMetrics -f net10.0 -- ./src`.
 
 ## Options
 

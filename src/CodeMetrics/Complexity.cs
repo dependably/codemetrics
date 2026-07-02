@@ -40,7 +40,7 @@ public static class Complexity
                     cyclomatic++;
                     break;
                 // A switch-expression arm is a decision point, but the bare discard arm
-                // (`_ =>...`, no `when`) is the fall-through equivalent of a switch statement's
+                // (`_ => ...`, no `when`) is the fall-through equivalent of a switch statement's
                 // `default:` label - which is deliberately not counted - so skip it for parity.
                 case SwitchExpressionArmSyntax arm
                     when arm.Pattern is not DiscardPatternSyntax || arm.WhenClause is not null:
@@ -115,7 +115,7 @@ public static class Complexity
     // condition/header is walked as part of the nested scope (at nesting + 1, the same level as the
     // body): sonar-dotnet does IncreaseComplexityByNestingPlusOne and then visits the whole construct
     // subtree - condition INCLUDED - at the raised nesting. So control flow hiding inside a condition
-    // (a ternary/lambda in an `if`/loop/`catch when`/`case... when`/switch test) is both scored and
+    // (a ternary/lambda in an `if`/loop/`catch when`/`case ... when`/switch test) is both scored and
     // nested exactly like the body.
     //
     // BY DESIGN (a scope choice, not a technical impossibility): recursion carries no cognitive
@@ -278,9 +278,9 @@ public static class Complexity
             }
         }
 
-        // `case... when <expr>:` guards live in the nested scope too (sonar visits the whole switch at
+        // `case ... when <expr>:` guards live in the nested scope too (sonar visits the whole switch at
         // nesting + 1) - walk each label's `when` condition. Also walk the label's pattern / constant
-        // value so control flow hiding in a constant-expression ternary (`case (true ? 1: 2):`) is
+        // value so control flow hiding in a constant-expression ternary (`case (true ? 1 : 2):`) is
         // scored, matching sonar's base.VisitSwitchStatement which visits the whole label subtree. A
         // normal pattern/constant holds no control flow, so this is a no-op there. The passed nesting is
         // already the raised (switch nesting + 1) level.

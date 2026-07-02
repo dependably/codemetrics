@@ -98,7 +98,7 @@ snyk-code:
 
 # Advisory, default-branch only, only when the project key + token are set.
 # The token is passed explicitly via /d:sonar.token - the SONAR_TOKEN env var alone is
-# NOT honored by the scanner's begin step against the suite's SonarQube 9.9 server
+# NOT honored by the scanner's begin step against a SonarQube server
 # ("Authentication with the server has failed"). Safe in the trace: GitLab echoes the
 # literal $SONAR_TOKEN, never the expanded value. SONAR_TOKEN must be masked; set
 # SONAR_PROJECT_KEY to the project's key on $SONAR_HOST_URL.

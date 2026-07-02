@@ -55,7 +55,7 @@ public class ComplexityTests
     // nesting 1: 1+1=2 => 3. (Previously only f.Condition was walked, so the incrementor's ternary
     // was invisible -> 1.)
     [InlineData("void M(bool b, int i) { for (int x = 0; ; i += b ? 1 : 2) { } }", 3)]
-    // control flow in a switch `case... when` guard. Sonar visits the whole switch at nesting + 1,
+    // control flow in a switch `case ... when` guard. Sonar visits the whole switch at nesting + 1,
     // so the ternary in the `when` clause is nested. switch: 1+0=1; ternary `a?b:false` in the guard at
     // nesting 1: 1+1=2 => 3. (Previously only section.Statements were walked, so the label guard's
     // ternary was invisible -> 1.)
@@ -63,13 +63,13 @@ public class ComplexityTests
     // parenthesized same-operator run counts once. if: 1; one && run: 1 => 2.
     // (Before the paren-unwrap fix the inner `(b && c)` counted as a separate run -> 3.)
     [InlineData("void M(bool a, bool b, bool c) { if (a && (b && c)) { } }", 2)]
-    // item 1 (goto -> 1 + nesting, matching sonar's IncreaseComplexityByNestingPlusOne).
+    // goto is scored at 1 + nesting, matching sonar's IncreaseComplexityByNestingPlusOne.
     // Flat goto at method level: 1 + 0 = 1.
     [InlineData("void M() { goto End; End: return; }", 1)]
     // goto nested inside an `if` body. if: 1 + 0 = 1; goto at nesting 1: 1 + 1 = 2 => 3.
     // (Was 2 under the old flat `goto` +1: 1 + 1.)
     [InlineData("void M(bool a) { if (a) { goto End; } End: return; }", 3)]
-    // item 2 (binary-pattern runs - one increment per maximal same-kind and/or run, like &&/||).
+    // binary-pattern runs: one increment per maximal same-kind and/or run, like &&/||.
     // `1 or 2 or 3` = (1 or 2) or 3: one or-run => +1. No if/loop, so total 1. (Was 0: patterns unscored.)
     [InlineData("bool M(int x) => x is 1 or 2 or 3;", 1)]
     // `>0 and <10`: one and-run => 1.
@@ -78,15 +78,15 @@ public class ComplexityTests
     [InlineData("bool M(int x) => x is 1 or 2 and 3;", 2)]
     // parenthesized continuation of the same kind is still one run: `1 or (2 or 3)` => 1.
     [InlineData("bool M(int x) => x is 1 or (2 or 3);", 1)]
-    // item 3a (anonymous methods do NOT raise nesting; lambdas do - sonar parity).
+    // anonymous methods do NOT raise nesting; lambdas do - sonar parity.
     // Lambda: body `if` scored inside the lambda's raised scope, nesting 1: 1 + 1 = 2.
     [InlineData("void M() { System.Action<bool> f = a => { if (a) { } }; }", 2)]
     // delegate{} anonymous method: sonar has no override, so no nesting raise; the `if` is scored at
     // the method's nesting 0: 1 + 0 = 1. (Was 2 when anon methods were grouped with lambdas.)
     [InlineData("void M() { System.Action<bool> f = delegate (bool a) { if (a) { } }; }", 1)]
-    // item 4 (walk arm.Pattern / case value so a constant-expression ternary in a pattern/label is
-    // scored - sonar visits the whole arm/label at nesting + 1). switch-expr: 1 + 0 = 1; ternary in the
-    // constant pattern `(true ? 1: 2)` at nesting 1: 1 + 1 = 2 => 3. (Was 1: arm.Pattern unwalked.)
+    // walk arm.Pattern / case value so a constant-expression ternary in a pattern/label is
+    // scored; sonar visits the whole arm/label at nesting + 1. switch-expr: 1 + 0 = 1; ternary in the
+    // constant pattern `(true ? 1 : 2)` at nesting 1: 1 + 1 = 2 => 3. (Was 1: arm.Pattern unwalked.)
     [InlineData("int M(int x) => x switch { (true ? 1 : 2) => 10, _ => 0 };", 3)]
     // switch-statement label value ternary, same reasoning: switch 1 + ternary at nesting 1 (2) => 3.
     [InlineData("int M(int x) { switch (x) { case (true ? 1 : 2): return 1; default: return 0; } }", 3)]

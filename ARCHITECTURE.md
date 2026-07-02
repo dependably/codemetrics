@@ -14,8 +14,8 @@ console app built on Roslyn (`Microsoft.CodeAnalysis.CSharp`), with its source u
 
 ```bash
 dotnet build CodeMetrics.slnx                          # build
-dotnet run --project src/CodeMetrics -- /path/to/repo  # run without installing (note the -- before args)
-dotnet run --project src/CodeMetrics -- ./src --top 20 --format json
+dotnet run --project src/CodeMetrics -f net10.0 -- /path/to/repo  # run without installing (note the -- before args)
+dotnet run --project src/CodeMetrics -f net10.0 -- ./src --top 20 --format json
 
 dotnet test CodeMetrics.slnx                           # run the xunit suite (tests/CodeMetrics.Tests)
 dotnet test --filter ComplexityTests                   # run a single test class
@@ -78,7 +78,7 @@ metrics in `RepositoryAnalyzer`/`Diagnostics`.
 
 ## Pipeline
 
-The pipeline is parallel and streaming, across five cooperating pieces:
+The pipeline is parallel and streaming, across six cooperating pieces:
 
 1. **`Program.cs` / `App.cs`** - entry point. Parses args (`CliArgs`), runs
    `RepositoryAnalyzer.Analyze(options, methodSink)`, resolves the exit code (gate breach -> 1),

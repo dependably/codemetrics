@@ -614,7 +614,7 @@ public class AnalyzerTests
     // ---- regression: FieldCount must count C# 12 primary-constructor parameters as instance
     // state. added a `FieldCount >= 1` guard to the god-class rule to exclude stateless static classes,
     // but FieldCount counted only explicit IFieldSymbol members - a DI-injection primary ctor
-    // (`class Handler(IDep dep,...)`) captures its deps as synthesized fields that read as FieldCount 0,
+    // (`class Handler(IDep dep, ...)`) captures its deps as synthesized fields that read as FieldCount 0,
     // so real DI-handler classes written with primary constructors were wrongly dropped. ----
     [Fact]
     public void FieldCountCountsPrimaryConstructorParameters() // regression
@@ -754,7 +754,7 @@ public class AnalyzerTests
             {
                 public void UseA() { var _ = a; }
             }
-            //...and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
+            // ... and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
             public partial class Split
             {
                 public void UseB() { var _ = b; }

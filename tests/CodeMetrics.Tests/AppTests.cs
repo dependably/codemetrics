@@ -372,8 +372,8 @@ public class AppTests : IDisposable
         Assert.Contains("REPOSITORY SUMMARY", outp);
     }
 
-    // + atomic rename: after Begin writes the opening JSON to.tmp, aborting
-    // (Dispose without Finish) must delete the partial.tmp and leave any pre-existing file at the
+    // + atomic rename: after Begin writes the opening JSON to .tmp, aborting
+    // (Dispose without Finish) must delete the partial .tmp and leave any pre-existing file at the
     // final path intact. Fails on old code because FileMode.Create truncated the final path immediately.
     [Fact]
     public void JsonSinkAbortDeletesTmpAndPreservesExistingFile()

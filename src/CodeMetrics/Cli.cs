@@ -106,7 +106,7 @@ public static class CliArgs
             return CliStatus.UsageError;
         }
         // Reject a valued flag that would consume another known flag as its value - e.g.
-        // `--exclude --fail-on...` would swallow `--fail-on` as the glob, silently dropping
+        // `--exclude --fail-on ...` would swallow `--fail-on` as the glob, silently dropping
         // the CI gate and letting a dirty repo exit 0.
         if (args[i].StartsWith("--") && AllKnownFlags.Contains(args[i]))
         {
@@ -228,7 +228,7 @@ public static class CliArgs
 
         if (!FailOnMetrics.Contains(key)) return false;
         // Use InvariantCulture so `mi=20.5` parses correctly on comma-decimal locales (de-DE,
-        // fr-FR,...). Also reject NaN/Infinity - a gate threshold of NaN always evaluates false,
+        // fr-FR, ...). Also reject NaN/Infinity - a gate threshold of NaN always evaluates false,
         // meaning the gate can never trip and a dirty repo silently exits 0.
         if (!double.TryParse(value, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var number)

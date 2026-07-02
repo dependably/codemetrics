@@ -273,7 +273,7 @@ public static class RepositoryAnalyzer
         var typeName = decl.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text
                        ?? "<global>";
         // Walk every enclosing namespace declaration and join outermost-first so nested-block namespaces
-        // (`namespace A { namespace B {... } }`) yield "A.B" - matching the semantic side's
+        // (`namespace A { namespace B { ... } }`) yield "A.B" - matching the semantic side's
         // ContainingNamespace.ToDisplayString; FirstOrDefault would drop the outer "A" and record "B".
         var nsSegments = decl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
             .Select(n => n.Name.ToString()).Reverse().ToList();
@@ -382,9 +382,9 @@ public static class RepositoryAnalyzer
         // category the guard exists to exclude.
         int fieldCount = sym.GetMembers().OfType<IFieldSymbol>()
             .Count(f => !f.IsImplicitlyDeclared && !f.IsStatic && !f.IsConst);
-        //...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
+        // ... plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
         // backing fields) but surface only as IsImplicitlyDeclared symbols the field count above filters
-        // out. A DI-injection primary ctor (`class Handler(IDep dep,...)`) is exactly the stateful shape
+        // out. A DI-injection primary ctor (`class Handler(IDep dep, ...)`) is exactly the stateful shape
         // the god-class guard must NOT exclude as "stateless" - real DI-handler classes written with
         // primary constructors were dropped
         // because they carry their injected deps as primary-ctor params rather than `private readonly`
@@ -409,7 +409,7 @@ public static class RepositoryAnalyzer
         // +1 for an error-type BaseType: under the reference-free compilation Roslyn binds the FIRST
         // unresolved entry in a class's base list as the base CLASS (an error-type sym.BaseType), NOT an
         // interface - so a class implementing N unresolved external interfaces reports sym.Interfaces.Length
-        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore,... (6 unresolved)` would
+        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore, ... (6 unresolved)` would
         // report InterfaceCount 5, and a genuine 4-external-interface adapter would report 3 - below the
         // InterfaceAdapterFloor (4), defeating the exemption. A class deriving from an unresolved base
         // class is indistinguishable from one implementing an unresolved interface here, and erring toward
