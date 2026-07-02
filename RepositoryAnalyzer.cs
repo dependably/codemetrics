@@ -377,6 +377,13 @@ public static class RepositoryAnalyzer
         data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
         data.FieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
 
+        // Directly-declared interfaces only (sym.Interfaces, this type's own base list) — NOT the transitive
+        // sym.AllInterfaces, which would fold in every base-interface a listed interface extends and every
+        // interface a base class implements, over-counting the "adapter shape". Error-type interfaces
+        // (unresolved framework contracts under the reference-free compilation) are counted on purpose: the
+        // whole point is a type mandated to implement many *external* framework interfaces (issue #25).
+        data.InterfaceCount = sym.Interfaces.Length;
+
         int dit = 0;
         for (var bt = sym.BaseType; bt is not null; bt = bt.BaseType) dit++;
         data.DepthOfInheritance = dit;
@@ -522,7 +529,8 @@ public static class RepositoryAnalyzer
                 data.ReferencedKeys.Count, // total class coupling (incl. external types)
                 edges.Count,                // in-repo coupling (the actionable subset)
                 Lcom4(data.LcomMethods),
-                avgMi));
+                avgMi,
+                data.InterfaceCount));
         }
 
         var namespaceMetrics = BuildNamespaceMetrics(types.Values, edgesFrom);
@@ -825,6 +833,7 @@ public static class RepositoryAnalyzer
         public bool IsAbstract;
         public int Sloc;
         public int FieldCount;
+        public int InterfaceCount;
         public int DepthOfInheritance;
         public string? BaseTypeKey;
         public readonly HashSet<string> ReferencedKeys = new();
@@ -842,6 +851,9 @@ public static class RepositoryAnalyzer
             if (Kind.Length == 0) Kind = other.Kind;
             IsAbstract |= other.IsAbstract;
             if (other.FieldCount > FieldCount) FieldCount = other.FieldCount;
+            // Set-once symbol fact: sym.Interfaces is identical across partial declarations (Roslyn merges
+            // the base list into one symbol), so max adopts it from whichever partial populated it.
+            if (other.InterfaceCount > InterfaceCount) InterfaceCount = other.InterfaceCount;
             if (other.DepthOfInheritance > DepthOfInheritance) DepthOfInheritance = other.DepthOfInheritance;
             BaseTypeKey ??= other.BaseTypeKey;
             if (File.Length == 0 || (other.File.Length != 0 && string.CompareOrdinal(other.File, File) < 0))

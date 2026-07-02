@@ -556,4 +556,82 @@ public class AnalyzerTests
         Assert.True(r.Namespaces.First(n => n.Name == "App.Configuration").ConcreteDataOnly);
         Assert.False(r.Namespaces.First(n => n.Name == "App.Services").ConcreteDataOnly);
     }
+
+    // ---- Issue #25: InterfaceCount pins the number of DIRECTLY-declared interfaces (this type's own base
+    // list), NOT the transitive AllInterfaces. IB extends IA, so a class listing `IB, IC` directly
+    // declares 2 interfaces even though it transitively implements 3 (IB + IA + IC). ----
+    private const string InterfaceAdapter = """
+        namespace N;
+        public interface IA { void A(int x); }
+        public interface IB : IA { void B(int x); }
+        public interface IC { void C(int x); }
+        public class Adapter : IB, IC
+        {
+            public void A(int x) { }
+            public void B(int x) { }
+            public void C(int x) { }
+        }
+        """;
+
+    [Fact]
+    public void InterfaceCountIsDirectlyDeclaredNotTransitive() // issue #25
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InterfaceAdapter });
+        // Adapter's base list is {IB, IC} = 2. The transitive set (AllInterfaces) would be 3 (IB+IA+IC);
+        // counting that would over-state the adapter shape, so the directly-declared count is pinned.
+        Assert.Equal(2, TypeNamed(r, "Adapter").InterfaceCount);
+    }
+
+    // ---- Issue #25: a many-interface framework adapter with by-construction-high LCOM4 must NOT be
+    // flagged low-cohesion, while the SAME shape with few interfaces still IS. Models the ASP.NET Identity
+    // `DependablyUserStore` FP: ~20 interface-mandated one-liners that each operate on the `user` parameter
+    // (not instance state) form 20 singleton LCOM4 components. On the OLD code (no InterfaceCount gate)
+    // BOTH classes were flagged low-cohesion; the fix exempts only the >= 4-interface adapter. ----
+    private static string DisjointMethodClass(string className, string baseList)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        sb.AppendLine("public interface I1 { int P1(int x); }");
+        sb.AppendLine("public interface I2 { int P2(int x); }");
+        sb.AppendLine("public interface I3 { int P3(int x); }");
+        sb.AppendLine("public interface I4 { int P4(int x); }");
+        sb.AppendLine($"public class {className}{baseList}");
+        sb.AppendLine("{");
+        sb.AppendLine("  private int _f;                 // instance state so FieldCount >= 1");
+        sb.AppendLine("  public int Seed() => _f;         // the one method that touches the field");
+        // The interface-mandated members: each operates ONLY on its parameter -> its own LCOM4 component.
+        sb.AppendLine("  public int P1(int x) => x + 1;");
+        sb.AppendLine("  public int P2(int x) => x + 2;");
+        sb.AppendLine("  public int P3(int x) => x + 3;");
+        sb.AppendLine("  public int P4(int x) => x + 4;");
+        // Further parameter-only one-liners to push LCOM4 well past the >= 8 band and WMC past 20.
+        for (var i = 0; i < 18; i++)
+            sb.AppendLine($"  public int M{i}(int a) => a + {i};");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void LowCohesionExemptsManyInterfaceAdapterEndToEnd() // issue #25
+    {
+        // Adapter directly implements 4 interfaces -> exempt despite LCOM4 well above the band.
+        var adapter = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["store.cs"] = DisjointMethodClass("UserStore", " : I1, I2, I3, I4"),
+        });
+        var store = TypeNamed(adapter, "UserStore");
+        Assert.Equal(4, store.InterfaceCount);
+        Assert.True(store.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {store.Lcom4}");
+        // OLD code (no InterfaceCount gate) flagged this. Fixed: exempted.
+        Assert.DoesNotContain(adapter.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "UserStore");
+
+        // The SAME disjoint-method shape with no interfaces is a genuine low-cohesion smell -> still fires.
+        var plain = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["init.cs"] = DisjointMethodClass("SchemaInitializer", ""),
+        });
+        var init = TypeNamed(plain, "SchemaInitializer");
+        Assert.Equal(0, init.InterfaceCount);
+        Assert.Contains(plain.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "SchemaInitializer");
+    }
 }

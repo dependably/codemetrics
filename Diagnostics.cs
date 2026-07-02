@@ -250,7 +250,23 @@ public static class Diagnostics
         // state and does real work: a stateless static helper (FieldCount 0 — e.g. BlobKeys,
         // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
         // problem. Require instance state and a non-trivial WMC before calling it incohesive.
-        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20)
+        //
+        // Framework interface-adapter exemption (issue #25): a type that *directly* implements many
+        // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable —
+        // it is mandated to expose one broad, interface-partitioned surface. The ASP.NET Identity
+        // `DependablyUserStore` / `SystemAdminUserStore` each implement 6 store interfaces
+        // (IUserPasswordStore + IUserEmailStore + IUserTwoFactorStore + IUserAuthenticatorKeyStore +
+        // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of their methods are
+        // interface-mandated one-liners operating on the `user` PARAMETER (`GetUserIdAsync(user) => user.Id`),
+        // not instance state, so each is its own LCOM4 component (LCOM4 24). `UserManager<TUser>` requires a
+        // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
+        // 4 — high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
+        // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
+        // firing. InterfaceCount counts DIRECTLY-declared interfaces (RepositoryAnalyzer: sym.Interfaces),
+        // so a deep inheritance chain does not inflate it.
+        const int InterfaceAdapterFloor = 4;
+        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
+            && t.InterfaceCount < InterfaceAdapterFloor)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
                 $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");

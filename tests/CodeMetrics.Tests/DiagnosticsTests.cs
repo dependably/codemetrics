@@ -10,8 +10,8 @@ public class DiagnosticsTests
 
     private static TypeMetric Type(string name = "C", string ns = "App", string file = "C.cs",
         int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1,
-        int fieldCount = 0)
-        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100);
+        int fieldCount = 0, int interfaceCount = 0)
+        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100, interfaceCount);
 
     // A zone-of-pain-shaped namespace by default (D 1.00, Ca 20, abstractness 0.00, 5 types); flip
     // concreteDataOnly to model an options/DTO bag.
@@ -206,6 +206,43 @@ public class DiagnosticsTests
         var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6, fieldCount: 2)).ToList();
         Assert.Contains(ds, d => d.Kind == "god-class");
         Assert.Contains(ds, d => d.Kind == "fragile-base");
+    }
+
+    // ---- Low cohesion, and the framework interface-adapter exemption (issue #25). ----
+
+    [Fact]
+    public void LowCohesionFiresForGenuineIncohesiveClass()
+    {
+        // SchemaInitializer shape: LCOM4 20 from dozens of independent migration methods, few/no
+        // interfaces, has instance state and does real work. A genuine low-cohesion smell -> flagged.
+        var ds = Diagnostics.ForType(Type(name: "SchemaInitializer",
+            lcom: 20, fieldCount: 2, wmc: 24, methodCount: 24, inRepo: 5, interfaceCount: 0)).ToList();
+        Assert.Contains(ds, d => d.Kind == "low-cohesion");
+    }
+
+    [Fact]
+    public void LowCohesionExemptsManyInterfaceFrameworkAdapter()
+    {
+        // FALSE POSITIVE guard (issue #25). `DependablyUserStore` / `SystemAdminUserStore` shape: LCOM4
+        // 24 inflated by ~20 interface-mandated one-liners on the `user` parameter, but the type
+        // *directly* implements 6 ASP.NET Identity store interfaces. `UserManager<TUser>` requires ONE
+        // store implementing them all, so "consider splitting" is not actionable -> not flagged.
+        var ds = Diagnostics.ForType(Type(name: "DependablyUserStore",
+            lcom: 24, fieldCount: 1, wmc: 24, methodCount: 24, inRepo: 8, interfaceCount: 6)).ToList();
+        Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
+    }
+
+    [Fact]
+    public void LowCohesionInterfaceFloorIsCalibratedAtFour()
+    {
+        // Calibration: the exemption floor is 4 directly-declared interfaces. A class implementing 3
+        // interfaces is NOT exempt (still a genuine cohesion concern); 4 crosses into adapter territory.
+        Assert.Contains(
+            Diagnostics.ForType(Type(name: "ThreeIface", lcom: 12, fieldCount: 1, wmc: 24, methodCount: 20, interfaceCount: 3)),
+            d => d.Kind == "low-cohesion");
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "FourIface", lcom: 12, fieldCount: 1, wmc: 24, methodCount: 20, interfaceCount: 4)),
+            d => d.Kind == "low-cohesion");
     }
 
     [Theory]
