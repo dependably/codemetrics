@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("CodeMetrics.Tests")]
+
 namespace CodeMetrics;
 
 /// <summary>
@@ -13,10 +15,11 @@ namespace CodeMetrics;
 /// </code>
 /// Per-method metric records are streamed into <c>extra.metrics.Methods</c> as the analyzer produces
 /// them (the full method list is never materialized); the bounded sections, the summary, and the
-/// interpreted <c>findings</c> (diagnoses) are written on <see cref="Finish"/>. <c>findings</c> is always
-/// COMPLETE — never a truncated subset of the human output.
+/// interpreted <c>findings</c> (diagnoses) are written on <see cref="Finish"/>. <c>findings</c> is
+/// never truncated relative to the human output; method-level diagnoses are bounded to
+/// max(50, --top) by the analyzer's severity heap.
 /// </summary>
-internal sealed class JsonResultStream
+internal sealed class JsonResultStream : IDisposable
 {
     private const string SchemaVersion = "1.0";
 
@@ -26,15 +29,34 @@ internal sealed class JsonResultStream
     private readonly Utf8JsonWriter _writer;
     private readonly bool _ownsStream;
 
-    private JsonResultStream(Stream stream, bool ownsStream)
+    /// <summary>The caller-requested output path; non-null on file sinks.</summary>
+    private readonly string? _finalPath;
+
+    /// <summary>The temp path written during the run (<c>_finalPath + ".tmp"</c>); renamed to <c>_finalPath</c> on <see cref="Finish"/>.</summary>
+    private readonly string? _tmpPath;
+
+    /// <summary>True once <see cref="Finish"/> or <see cref="Dispose"/> has completed its cleanup; prevents double-dispose.</summary>
+    private bool _done;
+
+    private JsonResultStream(Stream stream, bool ownsStream, string? finalPath = null, string? tmpPath = null)
     {
         _stream = stream;
         _ownsStream = ownsStream;
+        _finalPath = finalPath;
+        _tmpPath = tmpPath;
         _writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
     }
 
+    /// <summary>
+    /// Opens a file sink that writes to <c>path + ".tmp"</c> and atomically renames to <c>path</c>
+    /// on <see cref="Finish"/>, so a previously-good report at <c>path</c> is never clobbered by a
+    /// partial write, and a mid-run crash leaves no corrupt file at the requested path.
+    /// </summary>
     public static JsonResultStream ToFile(string path)
-        => new(new FileStream(path, FileMode.Create, FileAccess.Write), ownsStream: true);
+    {
+        var tmp = path + ".tmp";
+        return new(new FileStream(tmp, FileMode.Create, FileAccess.Write), ownsStream: true, finalPath: path, tmpPath: tmp);
+    }
 
     public static JsonResultStream ToStdout()
         => new(Console.OpenStandardOutput(), ownsStream: false);
@@ -59,24 +81,54 @@ internal sealed class JsonResultStream
 
     public void Finish(AnalysisReport report, int exitCode)
     {
-        _writer.WriteEndArray();                          // close extra.metrics.Methods
-        WriteArray("Types", report.Types);
-        WriteArray("Namespaces", report.Namespaces);
-        _writer.WritePropertyName("Summary");
-        JsonSerializer.Serialize(_writer, report.Summary, ElementOptions);
-        _writer.WriteEndObject();                          // close extra.metrics
-        _writer.WritePropertyName("Meta");
-        JsonSerializer.Serialize(_writer, report.Meta, ElementOptions);
-        _writer.WriteEndObject();                          // close extra
+        try
+        {
+            _writer.WriteEndArray();                          // close extra.metrics.Methods
+            WriteArray("Types", report.Types);
+            WriteArray("Namespaces", report.Namespaces);
+            _writer.WritePropertyName("Summary");
+            JsonSerializer.Serialize(_writer, report.Summary, ElementOptions);
+            _writer.WriteEndObject();                          // close extra.metrics
+            _writer.WritePropertyName("Meta");
+            JsonSerializer.Serialize(_writer, report.Meta, ElementOptions);
+            _writer.WriteEndObject();                          // close extra
 
-        WriteSummary(report, exitCode);
-        WriteFindings(report.Diagnoses);
+            WriteSummary(report, exitCode);
+            WriteFindings(report.Diagnoses);
 
-        _writer.WriteEndObject();                          // close root
-        _writer.Flush();
-        _stream.Write("\n"u8);
-        _stream.Flush();
-        if (_ownsStream) _stream.Dispose(); else _writer.Dispose();
+            _writer.WriteEndObject();                          // close root
+            _writer.Flush();
+            _stream.Write("\n"u8);
+            _stream.Flush();
+        }
+        finally
+        {
+            _writer.Dispose();              // always: returns the pooled buffer (fixes the Utf8JsonWriter buffer leak on file sinks)
+            if (_ownsStream) _stream.Dispose();
+        }
+
+        // Atomic rename: the .tmp file is fully closed before it replaces the requested path.
+        // If this point is reached (no exception above), the JSON is complete and parseable.
+        if (_tmpPath is not null && _finalPath is not null)
+            File.Move(_tmpPath, _finalPath, overwrite: true);
+
+        _done = true;
+    }
+
+    /// <summary>
+    /// Abort path: disposes the writer and stream, then deletes the partial temp file so no
+    /// corrupt or incomplete JSON is left on disk at either the temp or the final path.
+    /// Safe to call after <see cref="Finish"/> (idempotent via <c>_done</c>).
+    /// </summary>
+    public void Dispose()
+    {
+        if (_done) return;
+        _done = true;
+
+        // Best-effort cleanup: swallow exceptions so an abort never masks the original failure.
+        try { _writer.Dispose(); } catch { /* already disposed or write-failed: ignore */ }
+        if (_ownsStream) try { _stream.Dispose(); } catch { /* same */ }
+        if (_tmpPath is not null) try { File.Delete(_tmpPath); } catch { /* best effort */ }
     }
 
     private void WriteSummary(AnalysisReport report, int exitCode)
