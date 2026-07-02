@@ -222,4 +222,113 @@ public class AnalyzerTests
         Assert.Contains(r.Types, t => t.Name == "Keep");
         Assert.DoesNotContain(r.Types, t => t.Name == "Gen");
     }
+
+    // ---- Issue #13: LCOM4 must union method→method edges that run through a GENERIC private helper.
+    // First() and Second() share no field; their only connection is the generic Helper<T>. A call to
+    // Helper(a) surfaces as the *constructed* Helper<int>, which the OLD code recorded verbatim while the
+    // method index is keyed by the *original definition* Helper<T> — so the edge was dropped and LCOM4
+    // read 3 (three singleton components). Normalizing callees to OriginalDefinition unions them → 1. ----
+    private const string GenericHelperCohesion = """
+        namespace N;
+        public class Registry
+        {
+            private T Helper<T>(T x) => x;
+            public int First(int a) => Helper(a);
+            public string Second(string b) => Helper(b);
+        }
+        """;
+
+    [Fact]
+    public void Lcom4UnionsMethodsThroughGenericHelper() // issue #13
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = GenericHelperCohesion });
+        // Golden: 1 (cohesive). OLD (constructed-vs-original mismatch) produced 3 — a spurious
+        // low-cohesion signal on a genuinely cohesive generic class.
+        Assert.Equal(1, TypeNamed(r, "Registry").Lcom4);
+    }
+
+    // ---- Issue #14: a nested type's references and SLOC must NOT inflate the enclosing type. Outer
+    // touches only Widget; Inner touches only Gadget. The OLD DescendantNodes() walk pulled Inner's body
+    // into Outer, so Outer's InRepoCoupling read 2 (Widget + Gadget) and Outer's SLOC double-counted
+    // Inner's lines. Pruning descent at nested type declarations (and subtracting nested spans from SLOC)
+    // scopes each type to its direct members, matching CollectLcom/Rollup and Visual Studio. ----
+    private const string NestedTypeCoupling = """
+        namespace N;
+        public class Outer
+        {
+            public Widget MakeWidget() => new Widget();
+            public class Inner
+            {
+                public Gadget MakeGadget() => new Gadget();
+            }
+        }
+        public class Widget { }
+        public class Gadget { }
+        """;
+
+    [Fact]
+    public void NestedTypeDoesNotInflateEnclosingCoupling() // issue #14
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
+        var outer = TypeNamed(r, "Outer");
+        var inner = TypeNamed(r, "Inner");
+        // Golden: Outer -> {Widget} only (1); OLD counted {Widget, Gadget} = 2 by absorbing Inner's body.
+        Assert.Equal(1, outer.InRepoCoupling);
+        Assert.Equal(1, inner.InRepoCoupling); // Inner -> {Gadget}
+    }
+
+    [Fact]
+    public void NestedTypeSlocIsNotDoubleCounted() // issue #14
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = NestedTypeCoupling });
+        var outer = TypeNamed(r, "Outer");
+        var inner = TypeNamed(r, "Inner");
+        // Inner's own SLOC: "public class Inner" + the MakeGadget line = 2 (braces excluded).
+        Assert.Equal(2, inner.Sloc);
+        // Outer's SLOC is its OWN lines only: "public class Outer" + the MakeWidget line = 2. The OLD
+        // code counted 4 (the two Inner lines again). Outer must exclude the nested span.
+        Assert.Equal(2, outer.Sloc);
+    }
+
+    // ---- Issue #20 decision: REGISTER in-repo enum/delegate declarations into the repo boundary.
+    // Rationale: ClassCoupling already counts a repo enum/delegate (they pass the SpecialType.None
+    // filter), but InRepoCoupling — "the actionable one" per CLAUDE.md — and namespace Ca/Ce/typeCount
+    // omitted them because ProcessTypes only visited TypeDeclarationSyntax. That asymmetry silently
+    // dropped real in-repo dependencies. We now register a lightweight TypeData (identity/namespace/kind/
+    // SLOC only; LCOM4/DIT stay 0 — meaningless for these kinds) so the coupling and namespace graphs see
+    // them. Alternative (documenting the exclusion) was rejected: the boundary side-effect is a real,
+    // undocumented undercount, not an intended design. ----
+    private const string EnumAndDelegateReference = """
+        namespace N;
+        public enum Color { Red, Green, Blue }
+        public delegate void Notify(int code);
+        public class Painter
+        {
+            public Color Favorite() => Color.Red;
+            public void Register(Notify n) { }
+        }
+        """;
+
+    [Fact]
+    public void InRepoEnumAndDelegateCountTowardCoupling() // issue #20
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
+        var painter = TypeNamed(r, "Painter");
+        // Golden: Painter -> {Color, Notify} in-repo (2). OLD read 0 (neither entered inRepo), while
+        // ClassCoupling still saw them — the exact asymmetry the ticket flags.
+        Assert.Equal(2, painter.InRepoCoupling);
+        Assert.True(painter.ClassCoupling >= 2);
+        // Enum and delegate are now first-class members of the boundary.
+        Assert.Contains(r.Types, t => t.Name == "Color" && t.Kind == "enum");
+        Assert.Contains(r.Types, t => t.Name == "Notify" && t.Kind == "delegate");
+    }
+
+    [Fact]
+    public void NamespaceTypeCountIncludesEnumAndDelegate() // issue #20
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = EnumAndDelegateReference });
+        var n = r.Namespaces.First(x => x.Name == "N");
+        // Golden: 3 (Painter + Color + Notify). OLD undercounted at 1 (Painter only).
+        Assert.Equal(3, n.TypeCount);
+    }
 }

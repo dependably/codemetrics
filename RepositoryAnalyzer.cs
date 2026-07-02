@@ -324,6 +324,44 @@ public static class RepositoryAnalyzer
             CollectReferencedKeys(data, typeNode, model, sym);
             CollectLcom(data, typeNode, model, sym);
         }
+
+        // Register in-repo enum/delegate declarations into the type table (issue #20). These are not
+        // TypeDeclarationSyntax, so the loop above skipped them and the repo boundary (inRepo = the type
+        // keys) never saw them: a class referencing a repo enum counted it in ClassCoupling (it passes the
+        // SpecialType.None filter) but NOT in InRepoCoupling — the actionable number per CLAUDE.md — and
+        // the namespace Ca/Ce graph and typeCount undercounted. We register a lightweight TypeData
+        // carrying only identity/namespace/kind/SLOC. LCOM4/DIT/coupling are meaningless for these kinds,
+        // so they stay at their zero defaults (no LcomMethods, no ReferencedKeys, no base chain walked).
+        foreach (var node in root.DescendantNodes())
+            if (node is EnumDeclarationSyntax or DelegateDeclarationSyntax)
+                RegisterLightweightType(node, model, filePath, types);
+    }
+
+    /// <summary>
+    /// Registers an enum/delegate (or any declaration whose symbol is an <see cref="INamedTypeSymbol"/>)
+    /// into the type table for the repo-boundary/coupling/namespace graph only. Deliberately omits
+    /// LCOM4 members, coupling references, and the inheritance walk — those are meaningless for enums and
+    /// delegates (issue #20).
+    /// </summary>
+    private static void RegisterLightweightType(
+        SyntaxNode node, SemanticModel model, string filePath, Dictionary<string, TypeData> types)
+    {
+        if (model.GetDeclaredSymbol(node) is not INamedTypeSymbol sym) return;
+
+        var key = Key(sym);
+        if (!types.TryGetValue(key, out var data))
+        {
+            data = new TypeData { TypeKey = key };
+            types[key] = data;
+        }
+
+        data.Name = sym.Name;
+        data.Namespace = NamespaceOf(sym);
+        data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
+        if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
+            data.File = filePath;
+        // Own-lines SLOC (already excluded from any enclosing type's SLOC by PopulateDeclFacts).
+        data.Sloc += SourceLines.Sloc(node);
     }
 
     private static void PopulateDeclFacts(TypeData data, INamedTypeSymbol sym, TypeDeclarationSyntax node, string filePath)
@@ -345,7 +383,14 @@ public static class RepositoryAnalyzer
         if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
             data.File = filePath;
 
-        data.Sloc += SourceLines.Sloc(node);
+        // Count this type's own lines only: subtract every directly-nested type-like declaration's span
+        // so a nested type's lines are attributed to the nested type alone, not double-counted here too
+        // (issue #14). Deeper nesting is handled transitively — each level subtracts its direct children.
+        int sloc = SourceLines.Sloc(node);
+        foreach (var member in node.Members)
+            if (member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                sloc -= SourceLines.Sloc(member);
+        data.Sloc += Math.Max(0, sloc);
     }
 
     private static void CollectReferencedKeys(
@@ -365,7 +410,13 @@ public static class RepositoryAnalyzer
             if (key != selfKey) data.ReferencedKeys.Add(key);
         }
 
-        foreach (var child in node.DescendantNodes())
+        // Descend through this type's own members but STOP at any nested type-like declaration
+        // (class/struct/interface/record/enum/delegate). A nested type is its own coupling entry —
+        // walking its whole subtree attributed its references to the enclosing type too, inflating the
+        // outer type's ClassCoupling/InRepoCoupling (issue #14). This mirrors the direct-member scoping
+        // that CollectLcom and Rollup already use, and Visual Studio's nested-type coupling convention.
+        foreach (var child in node.DescendantNodes(
+            n => n == node || (n is not BaseTypeDeclarationSyntax and not DelegateDeclarationSyntax)))
         {
             Consider(model.GetTypeInfo(child).Type);
 
@@ -405,16 +456,23 @@ public static class RepositoryAnalyzer
             foreach (var n in body.DescendantNodes())
             {
                 var target = model.GetSymbolInfo(n).Symbol;
+                // Normalize every accessed member/callee to its OriginalDefinition before comparing the
+                // containing type and before recording the edge. Inside a generic class C<T> a member
+                // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
+                // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
+                // Helper<T>. Without this, member-sharing and self-call edges through generics were
+                // silently dropped, inflating LCOM4 (issue #13). The declared symbols indexed in Lcom4()
+                // are original definitions, so we key edges the same way.
                 switch (target)
                 {
-                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType, self):
-                        entry.Members.Add(f);
+                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType?.OriginalDefinition, self):
+                        entry.Members.Add(f.OriginalDefinition);
                         break;
-                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType, self):
-                        entry.Members.Add(p);
+                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType?.OriginalDefinition, self):
+                        entry.Members.Add(p.OriginalDefinition);
                         break;
-                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType, self):
-                        entry.Calls.Add(callee);
+                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType?.OriginalDefinition, self):
+                        entry.Calls.Add(callee.OriginalDefinition);
                         break;
                 }
             }
