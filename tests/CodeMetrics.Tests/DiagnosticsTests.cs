@@ -10,8 +10,15 @@ public class DiagnosticsTests
 
     private static TypeMetric Type(string name = "C", string ns = "App", string file = "C.cs",
         int methodCount = 1, int wmc = 1, int children = 0, int dit = 1, int coupling = 1, int inRepo = 1, int lcom = 1,
-        int fieldCount = 0)
-        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100);
+        int fieldCount = 0, int interfaceCount = 0)
+        => new(name, ns, file, "class", false, 10, methodCount, fieldCount, wmc, dit, children, coupling, inRepo, lcom, 100, interfaceCount);
+
+    // A zone-of-pain-shaped namespace by default (D 1.00, Ca 20, abstractness 0.00, 5 types); flip
+    // concreteDataOnly to model an options/DTO bag.
+    private static NamespaceMetric Namespace(string name = "App.Infra", int typeCount = 5, int abstractCount = 0,
+        double abstractness = 0.0, int ca = 20, int ce = 0, double instability = 0.0, double distance = 1.0,
+        bool concreteDataOnly = false)
+        => new(name, typeCount, abstractCount, abstractness, ca, ce, instability, distance, concreteDataOnly);
 
     [Theory]
     [InlineData(5, Severity.None)]
@@ -32,17 +39,64 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassRequiresCouplingCohesionAndSize()
     {
-        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
-        // Below any one threshold -> not a god class.
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
-        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10, wmc: 30)), d => d.Kind == "god-class");
+        // Genuine god class (CargoController/RpmController shape): instance state + high coupling +
+        // incohesion + real work. fieldCount >= 1 is now required (Fix A).
+        Assert.Contains(Diagnostics.ForType(Type(inRepo: 20, lcom: 4, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+        // Below any one threshold -> not a god class (fieldCount held at 1 so the *named* threshold
+        // is the only thing failing).
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 20, lcom: 1, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+        Assert.DoesNotContain(Diagnostics.ForType(Type(inRepo: 5, lcom: 4, methodCount: 10, wmc: 30, fieldCount: 3)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void GodClassRequiresInstanceState()
+    {
+        // Fix A: FALSE POSITIVE guard. A genuinely stateless class (FieldCount 0) with high coupling,
+        // high LCOM4 and past the WMC>=20 floor is NOT a god class — LCOM4/coupling are meaningless
+        // for stateless code. Models a stateless façade shape (`ServiceCollectionExtensions` coupling 68,
+        // LCOM4 6, 8 methods, WMC 29; `AuthStartupExtensions`, a static class whose only fields are
+        // `private const int` -> FieldCount 0). A class that DOES carry instance state (e.g. a controller
+        // with injected DI fields such as `TrustAnchorController`) has FieldCount >= 1 and is NOT excluded
+        // by the guard — the fieldCount:2 case below shows it firing again. Also must not be relabeled
+        // low-cohesion.
+        var svc = Diagnostics.ForType(Type(name: "ServiceCollectionExtensions", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(svc, d => d.Kind == "god-class");
+        Assert.DoesNotContain(svc, d => d.Kind == "low-cohesion");
+        var startup = Diagnostics.ForType(Type(name: "AuthStartupExtensions", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 0)).ToList();
+        Assert.DoesNotContain(startup, d => d.Kind == "god-class");
+        Assert.DoesNotContain(startup, d => d.Kind == "low-cohesion");
+        // A class WITH instance state (DI fields) is a genuine god class again — the guard does not exclude it.
+        Assert.Contains(Diagnostics.ForType(Type(name: "TrustAnchorController", inRepo: 15, lcom: 8, methodCount: 13, wmc: 31, fieldCount: 2)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void GodClassFlaggedForOversizedControllerDespiteLowLcom4()
+    {
+        // Fix B: FALSE NEGATIVE. `MavenController` shape — WMC 180 (highest in the repo), 28 methods,
+        // in-repo coupling 46, but LCOM4=2 because a shared logger/repo field welds every method into
+        // 2 clusters. The LCOM4>=3 arm misses it; the WMC>=150 oversized arm catches it. High severity.
+        var ds = Diagnostics.ForType(Type(name: "MavenController", inRepo: 46, lcom: 2, methodCount: 28, wmc: 180, fieldCount: 4)).ToList();
+        var god = Assert.Single(ds, d => d.Kind == "god-class");
+        Assert.Equal(Severity.High, god.Severity);
+        // Only ONE god-class diagnosis even though a class could satisfy both arms (no double-fire).
+        Assert.Single(Diagnostics.ForType(Type(name: "OciController", inRepo: 46, lcom: 8, methodCount: 28, wmc: 169, fieldCount: 4)), d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void MidSizeControllerBelowOversizedFloorNotFlaggedByWmcArm()
+    {
+        // Fix B calibration: a mid-size controller welded to LCOM4 2 by a shared field but with WMC
+        // below the 150 oversized floor (Org WMC 95 / Auth WMC 82 shape) is deliberately NOT caught
+        // by the WMC arm — chosen conservatively to add no new FPs. (It still fails the LCOM4 arm.)
+        Assert.DoesNotContain(Diagnostics.ForType(Type(name: "OrgController", inRepo: 30, lcom: 2, methodCount: 20, wmc: 95, fieldCount: 4)), d => d.Kind == "god-class");
     }
 
     [Fact]
     public void GodClassNotFlaggedForTrivialCompositionRoot()
     {
         // High coupling + high LCOM4 but trivial WMC = a DI registration / composition façade,
-        // not a god class. It must not be relabeled as low-cohesion either.
+        // not a god class. It must not be relabeled as low-cohesion either. WMC 9 is below both the
+        // Arm-1 (>=20) and Arm-2 (>=150) floors.
         var ds = Diagnostics.ForType(Type(inRepo: 62, lcom: 9, methodCount: 9, wmc: 9, fieldCount: 2)).ToList();
         Assert.DoesNotContain(ds, d => d.Kind == "god-class");
         Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
@@ -150,11 +204,48 @@ public class DiagnosticsTests
     [Fact]
     public void GodClassAndFragileBaseCoFire()
     {
-        // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30) AND a fragile
-        // base (6 children, WMC 30) must yield both diagnoses — they measure different risks.
-        var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6)).ToList();
+        // A type that is BOTH a god class (coupling 20, LCOM4 5, methods 10, WMC 30, instance state)
+        // AND a fragile base (6 children, WMC 30) must yield both diagnoses — different risks.
+        var ds = Diagnostics.ForType(Type(inRepo: 20, lcom: 5, methodCount: 10, wmc: 30, children: 6, fieldCount: 2)).ToList();
         Assert.Contains(ds, d => d.Kind == "god-class");
         Assert.Contains(ds, d => d.Kind == "fragile-base");
+    }
+
+    // ---- Low cohesion, and the framework interface-adapter exemption (issue #25). ----
+
+    [Fact]
+    public void LowCohesionFiresForGenuineIncohesiveClass()
+    {
+        // SchemaInitializer shape: LCOM4 20 from dozens of independent migration methods, few/no
+        // interfaces, has instance state and does real work. A genuine low-cohesion smell -> flagged.
+        var ds = Diagnostics.ForType(Type(name: "SchemaInitializer",
+            lcom: 20, fieldCount: 2, wmc: 24, methodCount: 24, inRepo: 5, interfaceCount: 0)).ToList();
+        Assert.Contains(ds, d => d.Kind == "low-cohesion");
+    }
+
+    [Fact]
+    public void LowCohesionExemptsManyInterfaceFrameworkAdapter()
+    {
+        // FALSE POSITIVE guard (issue #25). `DependablyUserStore` / `SystemAdminUserStore` shape: LCOM4
+        // 24 inflated by ~20 interface-mandated one-liners on the `user` parameter, but the type
+        // *directly* implements 6 ASP.NET Identity store interfaces. `UserManager<TUser>` requires ONE
+        // store implementing them all, so "consider splitting" is not actionable -> not flagged.
+        var ds = Diagnostics.ForType(Type(name: "DependablyUserStore",
+            lcom: 24, fieldCount: 1, wmc: 24, methodCount: 24, inRepo: 8, interfaceCount: 6)).ToList();
+        Assert.DoesNotContain(ds, d => d.Kind == "low-cohesion");
+    }
+
+    [Fact]
+    public void LowCohesionInterfaceFloorIsCalibratedAtFour()
+    {
+        // Calibration: the exemption floor is 4 directly-declared interfaces. A class implementing 3
+        // interfaces is NOT exempt (still a genuine cohesion concern); 4 crosses into adapter territory.
+        Assert.Contains(
+            Diagnostics.ForType(Type(name: "ThreeIface", lcom: 12, fieldCount: 1, wmc: 24, methodCount: 20, interfaceCount: 3)),
+            d => d.Kind == "low-cohesion");
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "FourIface", lcom: 12, fieldCount: 1, wmc: 24, methodCount: 20, interfaceCount: 4)),
+            d => d.Kind == "low-cohesion");
     }
 
     [Theory]
@@ -171,4 +262,38 @@ public class DiagnosticsTests
         Assert.Empty(Diagnostics.ForType(Type(name: "FooTests", inRepo: 20, lcom: 4, methodCount: 10)));
         Assert.Null(Diagnostics.ForMethod(Method(type: "FooTests", cyclomatic: 30, mi: 25)));
     }
+
+    // ---- Zone-of-pain (architectural-rigidity), issue #26. ----
+
+    [Fact]
+    public void ZoneOfPainFiresForLargeConcreteWidelyDependedNamespace()
+    {
+        // A genuine logic namespace (Infrastructure/Security shape): concrete, far from the main
+        // sequence, widely depended-on, many types, and NOT a data bag -> still flagged.
+        var d = Diagnostics.ForNamespace(Namespace(name: "Dependably.Infrastructure",
+            typeCount: 12, ca: 30, abstractness: 0.0, distance: 1.0, concreteDataOnly: false));
+        Assert.NotNull(d);
+        Assert.Equal("architectural-rigidity", d!.Kind);
+    }
+
+    [Fact]
+    public void ZoneOfPainExemptsOptionsDtoBagNamespace()
+    {
+        // Dependably.Configuration shape: same rigid metrics (D 1.00, Ca 13, abstractness 0.00) but all
+        // types are options/DTO/enum/validator -> concreteDataOnly -> exempt (anti-advice suppressed).
+        var d = Diagnostics.ForNamespace(Namespace(name: "Dependably.Configuration",
+            typeCount: 4, ca: 13, abstractness: 0.0, distance: 1.0, concreteDataOnly: true));
+        Assert.Null(d);
+    }
+
+    [Theory]
+    [InlineData("OciOptions", "class", 1, true)]            // Options suffix
+    [InlineData("OciUpstreamRegistryOptions", "class", 2, true)]
+    [InlineData("OciAuthType", "enum", 0, true)]            // enum
+    [InlineData("OciOptionsValidator", "class", 3, true)]   // Validator suffix
+    [InlineData("RegistryEntry", "class", 0, true)]         // method-less POCO
+    [InlineData("RegistryService", "class", 6, false)]      // logic type -> not data
+    [InlineData("BlobStore", "class", 4, false)]
+    public void LooksLikeDataTypeClassifies(string name, string kind, int methods, bool expected)
+        => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
 }

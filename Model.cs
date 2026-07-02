@@ -29,7 +29,17 @@ public sealed record TypeMetric(
     int ClassCoupling,
     int InRepoCoupling,
     int Lcom4,
-    double AverageMaintainabilityIndex);
+    double AverageMaintainabilityIndex,
+    // Appended (JSON-stable): the number of interfaces this type *directly* declares in its base list
+    // (from INamedTypeSymbol.Interfaces — not the transitive AllInterfaces, so inherited/base-interface
+    // interfaces are not double-counted). A type mandated to implement many framework interfaces (e.g. an
+    // ASP.NET Identity store implementing IUserPasswordStore + IUserEmailStore + … ) has a by-construction
+    // high LCOM4: each interface-mandated one-liner that operates on a parameter rather than instance state
+    // is its own union-find component. The low-cohesion diagnosis uses this to down-rate that adapter shape
+    // (issue #25). Error-type interfaces (unresolved framework contracts under the reference-free
+    // compilation) are intentionally counted — the adapter shape is exactly "implements many external
+    // interfaces". Defaults to 0 so existing positional constructions stay valid.
+    int InterfaceCount = 0);
 
 public sealed record NamespaceMetric(
     string Name,
@@ -39,7 +49,11 @@ public sealed record NamespaceMetric(
     int AfferentCoupling,
     int EfferentCoupling,
     double Instability,
-    double DistanceFromMainSequence);
+    double DistanceFromMainSequence,
+    // Appended (JSON-stable): true when every type in the namespace is a data holder (enum / method-less
+    // POCO / options|config|dto|validator-suffixed) rather than a logic type. An options/DTO bag is
+    // *supposed* to be concrete and depended on, so it is exempt from the zone-of-pain diagnosis.
+    bool ConcreteDataOnly = false);
 
 public sealed record RepoSummary(
     int Files,

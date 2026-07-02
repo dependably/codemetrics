@@ -512,4 +512,353 @@ public class AnalyzerTests
         Assert.Contains(r.Diagnoses,
             d => d.Kind == "long-parameter-list" && d.Detail.Contains("10 parameters"));
     }
+
+    // ---- Issue #26: test-namespace referrers must NOT inflate a production namespace's afferent
+    // coupling (Ca). On the OLD code both the production and the test consumer count -> Ca 2; after the
+    // fix Ca is production-only fan-in -> Ca 1. ----
+    [Fact]
+    public void ProductionAfferentCouplingExcludesTestReferrers()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["src/widget.cs"] = "namespace Prod; public class Widget { public int Value() => 1; }",
+            ["src/consumer.cs"] =
+                "namespace ConsumerNs; public class Consumer { public Prod.Widget Use() => new Prod.Widget(); }",
+            // Test referrer: test namespace AND under tests/ AND *Tests type name.
+            ["tests/widget_tests.cs"] =
+                "namespace Prod.Tests; public class WidgetTests { public Prod.Widget Make() => new Prod.Widget(); }",
+        });
+
+        var prod = r.Namespaces.First(n => n.Name == "Prod");
+        Assert.Equal(1, prod.AfferentCoupling); // only ConsumerNs.Consumer; the test referrer is excluded
+    }
+
+    // ---- Issue #26: an all-options/DTO/enum/validator namespace is marked ConcreteDataOnly (exempt
+    // from the zone-of-pain diagnosis); a logic namespace is not. ----
+    [Fact]
+    public void ConcreteDataOnlyFlagsOptionsBagButNotLogicNamespace()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["opts.cs"] = """
+                namespace App.Configuration;
+                public class OciOptions { public string Url { get; set; } = ""; }
+                public class OciUpstreamRegistryOptions { public string Name { get; set; } = ""; }
+                public enum OciAuthType { None, Basic }
+                public class OciOptionsValidator { public bool Validate(OciOptions o) => o is not null; }
+                """,
+            ["svc.cs"] = """
+                namespace App.Services;
+                public class RegistryService { public int Work() => 1; public int More() => 2; }
+                """,
+        });
+
+        Assert.True(r.Namespaces.First(n => n.Name == "App.Configuration").ConcreteDataOnly);
+        Assert.False(r.Namespaces.First(n => n.Name == "App.Services").ConcreteDataOnly);
+    }
+
+    // ---- Issue #25: InterfaceCount pins the number of DIRECTLY-declared interfaces (this type's own base
+    // list), NOT the transitive AllInterfaces. IB extends IA, so a class listing `IB, IC` directly
+    // declares 2 interfaces even though it transitively implements 3 (IB + IA + IC). ----
+    private const string InterfaceAdapter = """
+        namespace N;
+        public interface IA { void A(int x); }
+        public interface IB : IA { void B(int x); }
+        public interface IC { void C(int x); }
+        public class Adapter : IB, IC
+        {
+            public void A(int x) { }
+            public void B(int x) { }
+            public void C(int x) { }
+        }
+        """;
+
+    [Fact]
+    public void InterfaceCountIsDirectlyDeclaredNotTransitive() // issue #25
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InterfaceAdapter });
+        // Adapter's base list is {IB, IC} = 2. The transitive set (AllInterfaces) would be 3 (IB+IA+IC);
+        // counting that would over-state the adapter shape, so the directly-declared count is pinned.
+        Assert.Equal(2, TypeNamed(r, "Adapter").InterfaceCount);
+    }
+
+    // ---- Issue #25: a many-interface framework adapter with by-construction-high LCOM4 must NOT be
+    // flagged low-cohesion, while the SAME shape with few interfaces still IS. Models the ASP.NET Identity
+    // `DependablyUserStore` FP: ~20 interface-mandated one-liners that each operate on the `user` parameter
+    // (not instance state) form 20 singleton LCOM4 components. On the OLD code (no InterfaceCount gate)
+    // BOTH classes were flagged low-cohesion; the fix exempts only the >= 4-interface adapter. ----
+    private static string DisjointMethodClass(string className, string baseList)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        sb.AppendLine("public interface I1 { int P1(int x); }");
+        sb.AppendLine("public interface I2 { int P2(int x); }");
+        sb.AppendLine("public interface I3 { int P3(int x); }");
+        sb.AppendLine("public interface I4 { int P4(int x); }");
+        sb.AppendLine($"public class {className}{baseList}");
+        sb.AppendLine("{");
+        sb.AppendLine("  private int _f;                 // instance state so FieldCount >= 1");
+        sb.AppendLine("  public int Seed() => _f;         // the one method that touches the field");
+        // The interface-mandated members: each operates ONLY on its parameter -> its own LCOM4 component.
+        sb.AppendLine("  public int P1(int x) => x + 1;");
+        sb.AppendLine("  public int P2(int x) => x + 2;");
+        sb.AppendLine("  public int P3(int x) => x + 3;");
+        sb.AppendLine("  public int P4(int x) => x + 4;");
+        // Further parameter-only one-liners to push LCOM4 well past the >= 8 band and WMC past 20.
+        for (var i = 0; i < 18; i++)
+            sb.AppendLine($"  public int M{i}(int a) => a + {i};");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    // ---- Issue #24 regression: FieldCount must count C# 12 primary-constructor parameters as instance
+    // state. #24 added a `FieldCount >= 1` guard to the god-class rule to exclude stateless static classes,
+    // but FieldCount counted only explicit IFieldSymbol members — a DI-injection primary ctor
+    // (`class Handler(IDep dep, ...)`) captures its deps as synthesized fields that read as FieldCount 0,
+    // so 5 real god classes in dependably-community (NpmTarballHandler et al.) were wrongly dropped. ----
+    [Fact]
+    public void FieldCountCountsPrimaryConstructorParameters() // issue #24 regression
+    {
+        const string src = """
+            namespace N;
+            public interface IA { }
+            public interface IB { }
+            // DI-injection primary ctor: two injected deps captured as instance state.
+            public class Handler(IA a, IB b)
+            {
+                public void Use() { var _ = a; var __ = b; }
+            }
+            // Primary ctor PLUS an explicit field: both count additively (2 params + 1 field = 3).
+            public class Mixed(IA a, IB b)
+            {
+                private int _f;
+                public int Use() { _f++; var _ = a; var __ = b; return _f; }
+            }
+            // Genuine stateless utility: static class, only static members, no primary ctor -> 0.
+            public static class Utility
+            {
+                public static int Add(int x, int y) => x + y;
+            }
+            // Positional record: primary-ctor params are PUBLIC properties (public API), not injected
+            // private state, and records are not god-class candidates -> deliberately NOT counted.
+            public record Point(int X, int Y);
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        // Pre-fix code counted explicit IFieldSymbol members only -> Handler was 0. Fixed: 2 injected deps.
+        Assert.Equal(2, TypeNamed(r, "Handler").FieldCount);
+        Assert.Equal(3, TypeNamed(r, "Mixed").FieldCount);   // 2 primary-ctor params + 1 explicit field
+        Assert.Equal(0, TypeNamed(r, "Utility").FieldCount); // stateless static utility stays 0
+        Assert.Equal(0, TypeNamed(r, "Point").FieldCount);   // positional record params excluded by design
+    }
+
+    // Builds a NpmTarballHandler-shape type over `2*methods` injected in-repo interfaces. Each method
+    // touches TWO distinct deps (so in-repo coupling reaches 2*methods) with two branches (cyclomatic 3 ->
+    // WMC = 3*methods) and shares no state with any other method (so LCOM4 = methods). `useStaticClass`
+    // renders the SAME coupling/cohesion/size shape as a stateless static utility (no primary ctor, no
+    // fields, static members) — the genuinely-excluded shape (ServiceCollectionExtensions).
+    private static string GodClassShape(string name, int methods, bool useStaticClass)
+    {
+        int deps = methods * 2;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        for (var i = 0; i < deps; i++)
+            sb.AppendLine($"public interface I{i} {{ int Do(int a); }}");
+        if (useStaticClass)
+        {
+            sb.AppendLine($"public static class {name}");
+            sb.AppendLine("{");
+            for (var m = 0; m < methods; m++)
+                // Static: two distinct in-repo deps referenced via parameter types (count toward coupling).
+                sb.AppendLine($"  public static int M{m}(I{m} da, I{m + methods} db, int a) {{ if (a > 0) a++; if (a > 1) a--; return da.Do(a) + db.Do(a); }}");
+        }
+        else
+        {
+            var ps = string.Join(", ", Enumerable.Range(0, deps).Select(i => $"I{i} d{i}"));
+            sb.AppendLine($"public sealed class {name}({ps})");
+            sb.AppendLine("{");
+            for (var m = 0; m < methods; m++)
+                // Instance methods each touch TWO different injected deps and share no member -> disjoint LCOM4.
+                sb.AppendLine($"  public int M{m}(int a) {{ if (a > 0) a++; if (a > 1) a--; return d{m}.Do(a) + d{m + methods}.Do(a); }}");
+        }
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void GodClassFlaggedForPrimaryConstructorHandlerEndToEnd() // issue #24 regression
+    {
+        // NpmTarballHandler shape: primary-ctor DI (16 injected deps -> coupling >= 15), 10 disjoint
+        // two-branch methods (MethodCount 10 >= 8, WMC 30 >= 20, LCOM4 10 >= 3). On the PRE-FIX code this
+        // read FieldCount 0 and the #24 guard wrongly excluded it; now it is flagged god-class again.
+        var handler = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["h.cs"] = GodClassShape("NpmTarballHandler", methods: 10, useStaticClass: false),
+        });
+        var h = TypeNamed(handler, "NpmTarballHandler");
+        Assert.True(h.FieldCount >= 1, $"precondition: primary-ctor deps count as state, was {h.FieldCount}");
+        Assert.True(h.InRepoCoupling >= 15, $"precondition: coupling, was {h.InRepoCoupling}");
+        Assert.True(h.Lcom4 >= 3, $"precondition: LCOM4, was {h.Lcom4}");
+        Assert.True(h.MethodCount >= 8, $"precondition: methods, was {h.MethodCount}");
+        Assert.True(h.WeightedMethods >= 20, $"precondition: WMC, was {h.WeightedMethods}");
+        Assert.Contains(handler.Diagnoses, d => d.Kind == "god-class" && d.Subject == "NpmTarballHandler");
+
+        // Same coupling/cohesion/size shape but a genuine stateless static utility (FieldCount 0) is NOT
+        // a god class — LCOM4/coupling are meaningless for stateless code (ServiceCollectionExtensions).
+        var util = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["u.cs"] = GodClassShape("ServiceCollectionExtensions", methods: 10, useStaticClass: true),
+        });
+        var u = TypeNamed(util, "ServiceCollectionExtensions");
+        Assert.Equal(0, u.FieldCount);
+        Assert.True(u.InRepoCoupling >= 15, $"precondition: coupling, was {u.InRepoCoupling}");
+        Assert.DoesNotContain(util.Diagnoses, d => d.Kind == "god-class" && d.Subject == "ServiceCollectionExtensions");
+    }
+
+    [Fact]
+    public void LowCohesionExemptsManyInterfaceAdapterEndToEnd() // issue #25
+    {
+        // Adapter directly implements 4 interfaces -> exempt despite LCOM4 well above the band.
+        var adapter = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["store.cs"] = DisjointMethodClass("UserStore", " : I1, I2, I3, I4"),
+        });
+        var store = TypeNamed(adapter, "UserStore");
+        Assert.Equal(4, store.InterfaceCount);
+        Assert.True(store.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {store.Lcom4}");
+        // OLD code (no InterfaceCount gate) flagged this. Fixed: exempted.
+        Assert.DoesNotContain(adapter.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "UserStore");
+
+        // The SAME disjoint-method shape with no interfaces is a genuine low-cohesion smell -> still fires.
+        var plain = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["init.cs"] = DisjointMethodClass("SchemaInitializer", ""),
+        });
+        var init = TypeNamed(plain, "SchemaInitializer");
+        Assert.Equal(0, init.InterfaceCount);
+        Assert.Contains(plain.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "SchemaInitializer");
+    }
+
+    // ---- Issue #24 follow-up (partial-type primary-ctor FieldCount): both partial declarations of one type
+    // in ONE file are processed by the SAME thread, so PopulateDeclFacts runs twice on the same TypeData.
+    // The pre-fix `data.FieldCount = fieldCount` was last-write-wins: with the primary-ctor partial declared
+    // FIRST, the second (plain) partial clobbered the count back to 0, re-opening the #24 false negative for
+    // partial primary-ctor classes. Fixed with Math.Max. Fails on pre-fix code (reports 0). ----
+    [Fact]
+    public void PartialClassPrimaryConstructorFieldCountSurvivesSameThreadDeclarations() // issue #24 follow-up
+    {
+        const string src = """
+            namespace N;
+            public interface IDep { }
+            // The partial carrying the primary ctor is declared FIRST...
+            public partial class Split(IDep a, IDep b)
+            {
+                public void UseA() { var _ = a; }
+            }
+            // ...and this plain partial is processed second on the same thread; pre-fix it overwrote to 0.
+            public partial class Split
+            {
+                public void UseB() { var _ = b; }
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["split.cs"] = src });
+        Assert.Equal(2, TypeNamed(r, "Split").FieldCount); // pre-fix: 0 (second partial clobbered the count)
+    }
+
+    // ---- Issue #24/#25 follow-up (const/static fields are not instance state): FieldCount must count only
+    // instance, non-const/non-static fields (plus primary-ctor params). A `private const int` creates no
+    // shared state between instance methods, so counting it defeated the `FieldCount >= 1` stateless guard —
+    // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`) stayed
+    // flagged god-class. Fails on pre-fix code (FieldCount 4 -> flagged). ----
+    [Fact]
+    public void ConstAndStaticFieldsDoNotCountTowardFieldCount() // issue #24/#25 follow-up
+    {
+        const string src = """
+            namespace N;
+            internal static class AuthStartupExtensions
+            {
+                private const int A = 1;
+                private const int B = 2;
+                private static int _cache = 0;
+                public static int Sum() => A + B + _cache;
+            }
+            public class Stateful
+            {
+                private const int K = 3;      // const: not counted
+                private readonly int _dep;    // instance: counted
+                public Stateful(int d) { _dep = d; }
+                public int Use() => _dep + K;
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = src });
+        Assert.Equal(0, TypeNamed(r, "AuthStartupExtensions").FieldCount); // pre-fix: 3 (2 const + 1 static)
+        Assert.Equal(1, TypeNamed(r, "Stateful").FieldCount);              // only the instance field
+    }
+
+    [Fact]
+    public void StaticClassWithConstFieldsNotFlaggedGodClassEndToEnd() // issue #24/#25 follow-up
+    {
+        // AuthStartupExtensions category: an internal static class whose only fields are `private const int`,
+        // wearing the full god-class coupling/size shape. Pre-fix, FieldCount counted the const fields (>= 1),
+        // so the stateless guard passed and it was flagged god-class. Fixed: const/static don't count -> 0.
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        for (var i = 0; i < 20; i++) sb.AppendLine($"public interface I{i} {{ int Do(int a); }}");
+        sb.AppendLine("internal static class AuthStartupExtensions");
+        sb.AppendLine("{");
+        sb.AppendLine("  private const int Retry = 3;");
+        sb.AppendLine("  private const int Timeout = 30;");
+        sb.AppendLine("  private const int Max = 100;");
+        sb.AppendLine("  private const int Min = 1;");
+        for (var m = 0; m < 10; m++)
+            sb.AppendLine($"  public static int M{m}(I{m} da, I{m + 10} db, int a) {{ if (a > 0) a++; if (a > 1) a--; return da.Do(a) + db.Do(a); }}");
+        sb.AppendLine("}");
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["s.cs"] = sb.ToString() });
+        var t = TypeNamed(r, "AuthStartupExtensions");
+        Assert.Equal(0, t.FieldCount); // pre-fix: 4 (const fields counted -> guard defeated)
+        Assert.True(t.InRepoCoupling >= 15, $"precondition: coupling, was {t.InRepoCoupling}");
+        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "god-class" && d.Subject == "AuthStartupExtensions");
+    }
+
+    // ---- Issue #25 follow-up (error-type base +1): under the reference-free compilation Roslyn binds the
+    // FIRST unresolved base-list entry as the base CLASS (error-type BaseType), NOT an interface — so a class
+    // implementing N unresolved external interfaces reports sym.Interfaces.Length == N-1. The +1 error-type-
+    // base correction restores the true count. Fails on pre-fix code (reports N-1). ----
+    [Fact]
+    public void InterfaceCountIncludesErrorTypeBaseForUnresolvedExternalInterfaces() // issue #25 follow-up
+    {
+        // Six UNRESOLVED store interfaces (none defined in source): sym.Interfaces == 5, +1 error-type base = 6.
+        const string sixStore = """
+            namespace N;
+            public class DependablyUserStore
+                : IUserStore, IUserPasswordStore, IUserEmailStore,
+                  IUserTwoFactorStore, IUserAuthenticatorKeyStore, IUserSecurityStampStore
+            {
+                private int _f;
+                public int Seed() => _f;
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["store.cs"] = sixStore });
+        Assert.Equal(6, TypeNamed(r, "DependablyUserStore").InterfaceCount); // pre-fix: 5
+    }
+
+    [Fact]
+    public void LowCohesionExemptsFourExternalInterfaceAdapterEndToEnd() // issue #25 follow-up
+    {
+        // Four UNRESOLVED external interfaces -> sym.Interfaces 3 + error-type base 1 = InterfaceCount 4,
+        // hitting InterfaceAdapterFloor. Pre-fix this read 3 (below the floor) and was wrongly flagged
+        // low-cohesion despite being a mandated multi-contract adapter. Fixed: exempted.
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        sb.AppendLine("public class ExternalAdapter : IExtA, IExtB, IExtC, IExtD");
+        sb.AppendLine("{");
+        sb.AppendLine("  private int _f;                  // instance state so FieldCount >= 1");
+        sb.AppendLine("  public int Seed() => _f;");
+        for (var i = 0; i < 22; i++) sb.AppendLine($"  public int M{i}(int a) => a + {i};");
+        sb.AppendLine("}");
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["a.cs"] = sb.ToString() });
+        var t = TypeNamed(r, "ExternalAdapter");
+        Assert.Equal(4, t.InterfaceCount); // pre-fix: 3 (error-type base bound as class, not counted)
+        Assert.True(t.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {t.Lcom4}");
+        Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "ExternalAdapter");
+    }
 }

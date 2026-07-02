@@ -200,14 +200,41 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         var loc = System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* is internally incohesive *and* actually does a lot of
-        // work. The WMC floor is what distinguishes a god class from a composition root / DI
-        // registration façade — those also have high coupling and (by construction) high LCOM4,
-        // but their methods are trivial (e.g. a `*StartupExtensions` with WMC 9 across 9 methods).
-        var isGodClass = t.InRepoCoupling >= 15 && t.Lcom4 >= 3 && t.MethodCount >= 8 && t.WeightedMethods >= 20;
+        // God class: depends on much *and* actually does a lot of work — and is EITHER internally
+        // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
+        //
+        //   * FieldCount >= 1 — LCOM4 and coupling are meaningless for genuinely stateless code (they are
+        //     high by construction), so a class with no INSTANCE state is never a god class regardless of
+        //     its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
+        //     params (RepositoryAnalyzer), so a stateless façade reports FieldCount 0. Without this guard,
+        //     pure DI/startup façades tripped the rule on dependably-community: `ServiceCollectionExtensions`
+        //     (FieldCount 0, coupling 68, LCOM4 6, WMC 29 — env-var/URL branching in wiring methods pushed
+        //     WMC past the composition-root floor) and `AuthStartupExtensions` (a static class whose only
+        //     fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
+        //     stateless classes: a controller carrying injected DI fields (e.g. `TrustAnchorController`,
+        //     which has instance dependency fields) has FieldCount >= 1 and is NOT excluded by it — if it
+        //     also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
+        //     identical guard the low-cohesion rule already carries.
+        //   * InRepoCoupling >= 15 && MethodCount >= 8 — it depends on a lot and has enough surface to
+        //     split.
+        //
+        // Arm 1 (incohesive) — the WMC>=20 floor distinguishes a real god class from a trivial
+        // composition root (a `*StartupExtensions` with WMC 9 across 9 methods) that would otherwise
+        // pass on high coupling + by-construction high LCOM4. Requires LCOM4 >= 3.
+        //
+        // Arm 2 (oversized) — a single shared field (logger/repo) can union every method into 1–2
+        // LCOM4 clusters, welding a genuinely huge multi-responsibility controller below the LCOM4>=3
+        // gate. `MavenController` (WMC 180 — the highest in the repo, above OciController 169 and
+        // CargoController 150) escaped Arm 1 with LCOM4=2 while its structurally identical siblings
+        // Cargo/Rpm/Oci were all flagged. So a very high WMC (>= 150) stands in for incohesion: at
+        // that size the class is doing too much irrespective of field-sharing. The floor is set high
+        // enough to catch only the Maven/Oci/Cargo-class monsters and add no new FPs on the
+        // dependably-community set (mid-size controllers like Org WMC 95 / Auth WMC 82 stay below it).
+        var isGodClass = t.FieldCount >= 1 && t.InRepoCoupling >= 15 && t.MethodCount >= 8
+            && ((t.Lcom4 >= 3 && t.WeightedMethods >= 20) || t.WeightedMethods >= 150);
         if (isGodClass)
             yield return new Diagnosis("god-class", "God class",
-                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 ? Severity.High : Severity.Medium,
+                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 || t.WeightedMethods >= 150 ? Severity.High : Severity.Medium,
                 t.Name, loc,
                 $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
 
@@ -227,10 +254,58 @@ public static class Diagnostics
         // state and does real work: a stateless static helper (FieldCount 0 — e.g. BlobKeys,
         // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
         // problem. Require instance state and a non-trivial WMC before calling it incohesive.
-        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20)
+        //
+        // Framework interface-adapter exemption (issue #25): a type that *directly* implements many
+        // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable —
+        // it is mandated to expose one broad, interface-partitioned surface. The ASP.NET Identity
+        // `DependablyUserStore` / `SystemAdminUserStore` each implement 6 store interfaces
+        // (IUserPasswordStore + IUserEmailStore + IUserTwoFactorStore + IUserAuthenticatorKeyStore +
+        // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of their methods are
+        // interface-mandated one-liners operating on the `user` PARAMETER (`GetUserIdAsync(user) => user.Id`),
+        // not instance state, so each is its own LCOM4 component (LCOM4 24). `UserManager<TUser>` requires a
+        // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
+        // 4 — high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
+        // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
+        // firing. InterfaceCount counts DIRECTLY-declared interfaces plus a +1 correction for an error-type
+        // base under the reference-free compilation (RepositoryAnalyzer: sym.Interfaces + error-type
+        // sym.BaseType) — because Roslyn binds the first unresolved base-list entry as the base CLASS, the
+        // six-interface stores report InterfaceCount 6 (not 5) and a genuine 4-external-interface adapter
+        // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
+        // inflate it (a resolved base type is not an error type).
+        const int InterfaceAdapterFloor = 4;
+        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
+            && t.InterfaceCount < InterfaceAdapterFloor)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
                 $"LCOM4 {t.Lcom4} — {t.Lcom4} unrelated method clusters; consider splitting");
+    }
+
+    // Name suffixes that mark a type as a data holder rather than a behavior/logic type. An
+    // options/config/DTO bag is legitimately concrete and widely depended on. Kept here (interpretation
+    // layer) so the vocabulary is tunable alongside the other thresholds.
+    private static readonly string[] DataTypeSuffixes =
+    {
+        "Options", "Option", "Config", "Configuration", "Settings", "Setting",
+        "Dto", "Dtos", "Request", "Response", "Model", "Models", "Record",
+        "Validator", "Args", "Parameters", "Params", "Poco", "Constants",
+    };
+
+    /// <summary>
+    /// True when a type is shaped like a data holder rather than a logic type: an enum, a type with no
+    /// methods (a pure POCO / positional record), or a type whose name carries a data-bag suffix
+    /// (Options/Config/Settings/Dto/Request/Response/Model/Record/Validator/…). Used to recognize an
+    /// options/DTO namespace, which is *supposed* to be concrete and depended on — so it must not be
+    /// flagged as architectural rigidity ("introduce abstractions to invert dependencies" is anti-advice
+    /// for a config-POCO bag). Deliberately narrow: a single logic-bearing type in a namespace makes it
+    /// not data-only, so genuine rigid namespaces (services/controllers/infrastructure) are unaffected.
+    /// </summary>
+    public static bool LooksLikeDataType(string name, string kind, int methodCount)
+    {
+        if (kind.Equals("enum", StringComparison.OrdinalIgnoreCase)) return true;
+        if (methodCount == 0) return true; // no behavior — a pure data holder
+        foreach (var suffix in DataTypeSuffixes)
+            if (name.EndsWith(suffix, StringComparison.Ordinal)) return true;
+        return false;
     }
 
     /// <summary>Namespace-level conclusion, or null. Skips test namespaces and phantom tiny namespaces.</summary>
@@ -238,7 +313,13 @@ public static class Diagnostics
     {
         if (IsTestNamespace(n.Name)) return null;
         // Zone of pain: concrete and heavily depended-on, far from the main sequence — hard to change.
-        if (n.DistanceFromMainSequence >= 0.6 && n.AfferentCoupling >= 8 && n.Abstractness < 0.3 && n.TypeCount >= 3)
+        // ConcreteDataOnly exempts an options/DTO-POCO bag (e.g. Dependably.Configuration: OciOptions +
+        // OciUpstreamRegistryOptions + OciAuthType enum + OciOptionsValidator): being concrete and widely
+        // depended on is the *intended* shape of a config namespace, not rigidity to invert. Ca here is
+        // the production-only fan-in (test-namespace referrers are excluded in RepositoryAnalyzer.Afferent),
+        // so the threshold measures real production dependence, not test-using inflation.
+        if (!n.ConcreteDataOnly
+            && n.DistanceFromMainSequence >= 0.6 && n.AfferentCoupling >= 8 && n.Abstractness < 0.3 && n.TypeCount >= 3)
             return new Diagnosis("architectural-rigidity", "Architectural rigidity (zone of pain)",
                 n.DistanceFromMainSequence >= 0.8 ? Severity.High : Severity.Medium,
                 n.Name, n.Name,

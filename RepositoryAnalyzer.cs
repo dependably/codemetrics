@@ -375,7 +375,48 @@ public static class RepositoryAnalyzer
         data.Namespace = NamespaceOf(sym);
         data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
         data.IsAbstract = sym.IsAbstract || sym.TypeKind == TypeKind.Interface;
-        data.FieldCount = sym.GetMembers().OfType<IFieldSymbol>().Count(f => !f.IsImplicitlyDeclared);
+        // Explicit INSTANCE, NON-CONST fields only. A const or static field is not per-instance state and
+        // creates no shared state between instance methods, so it can neither raise LCOM4 nor make a class a
+        // god class — counting it defeats the `FieldCount >= 1` stateless guard (issue #24/#25 follow-up):
+        // `AuthStartupExtensions` (an `internal static class` whose only fields are 4 `private const int`)
+        // would otherwise report FieldCount 4 and stay flagged, exactly the stateless startup-façade
+        // category the guard exists to exclude.
+        int fieldCount = sym.GetMembers().OfType<IFieldSymbol>()
+            .Count(f => !f.IsImplicitlyDeclared && !f.IsStatic && !f.IsConst);
+        // ...plus C# 12 primary-constructor parameters, which are captured instance state (synthesized
+        // backing fields) but surface only as IsImplicitlyDeclared symbols the field count above filters
+        // out. A DI-injection primary ctor (`class Handler(IDep dep, ...)`) is exactly the stateful shape
+        // the god-class guard (issue #24) must NOT exclude as "stateless" — 5 real god classes in
+        // dependably-community (NpmTarballHandler, NuGetPublishHandler, PyPi*Handler/Fetcher) were dropped
+        // because they carry their injected deps as primary-ctor params rather than `private readonly`
+        // fields. Positional RECORDS are deliberately excluded: `record Foo(int A, int B)` exposes its
+        // primary-ctor params as PUBLIC properties (public API surface, not injected private state), and
+        // records aren't god-class candidates — so only class/struct primary ctors count as captured state.
+        if (node is ClassDeclarationSyntax or StructDeclarationSyntax && node.ParameterList is { } primaryCtor)
+            fieldCount += primaryCtor.Parameters.Count;
+        // Max-merge (NOT last-write-wins): a primary ctor can be declared on only one partial declaration,
+        // and when two partials of one type land on the SAME thread (always true for partials in ONE file)
+        // PopulateDeclFacts runs twice on this same TypeData — a plain assignment would let the non-primary-
+        // ctor partial's lower count clobber the primary-ctor count. The cross-thread max-merge in
+        // TypeData.Merge handles the multi-file case; this handles the same-thread case.
+        data.FieldCount = Math.Max(data.FieldCount, fieldCount);
+
+        // Directly-declared interfaces only (sym.Interfaces, this type's own base list) — NOT the transitive
+        // sym.AllInterfaces, which would fold in every base-interface a listed interface extends and every
+        // interface a base class implements, over-counting the "adapter shape". Error-type interfaces
+        // (unresolved framework contracts under the reference-free compilation) are counted on purpose: the
+        // whole point is a type mandated to implement many *external* framework interfaces (issue #25).
+        //
+        // +1 for an error-type BaseType: under the reference-free compilation Roslyn binds the FIRST
+        // unresolved entry in a class's base list as the base CLASS (an error-type sym.BaseType), NOT an
+        // interface — so a class implementing N unresolved external interfaces reports sym.Interfaces.Length
+        // == N-1, undercounting by one. A class `: IUserStore, IUserPasswordStore, ... (6 unresolved)` would
+        // report InterfaceCount 5, and a genuine 4-external-interface adapter would report 3 — below the
+        // InterfaceAdapterFloor (4), defeating the #25 exemption. A class deriving from an unresolved base
+        // class is indistinguishable from one implementing an unresolved interface here, and erring toward
+        // exemption (many external framework contracts) matches the rule's intent, so count the error-type
+        // base toward the interface count.
+        data.InterfaceCount = sym.Interfaces.Length + (sym.BaseType is { TypeKind: TypeKind.Error } ? 1 : 0);
 
         int dit = 0;
         for (var bt = sym.BaseType; bt is not null; bt = bt.BaseType) dit++;
@@ -522,7 +563,8 @@ public static class RepositoryAnalyzer
                 data.ReferencedKeys.Count, // total class coupling (incl. external types)
                 edges.Count,                // in-repo coupling (the actionable subset)
                 Lcom4(data.LcomMethods),
-                avgMi));
+                avgMi,
+                data.InterfaceCount));
         }
 
         var namespaceMetrics = BuildNamespaceMetrics(types.Values, edgesFrom);
@@ -587,20 +629,31 @@ public static class RepositoryAnalyzer
         var members = new Dictionary<string, HashSet<string>>();
         var counts = new Dictionary<string, int>();
         var abstractCounts = new Dictionary<string, int>();
+        // Per-namespace "every member is a data holder" flag (options/DTO bag → exempt from zone-of-pain).
+        var dataOnly = new Dictionary<string, bool>();
+        // Source types that live in test code. They referrers are excluded from *production* afferent
+        // coupling (Ca): the tool already treats test code as non-actionable for diagnoses, and test
+        // `using` sites outnumber src ~3:1, so counting them overstated production fan-in several-fold.
+        var testKeys = new HashSet<string>();
 
         foreach (var data in types)
         {
             nsByKey[data.TypeKey] = data.Namespace;
+            if (Diagnostics.IsTestContext(data.File, data.Namespace, data.Name))
+                testKeys.Add(data.TypeKey);
             if (!members.TryGetValue(data.Namespace, out var set))
             {
                 set = new HashSet<string>();
                 members[data.Namespace] = set;
                 counts[data.Namespace] = 0;
                 abstractCounts[data.Namespace] = 0;
+                dataOnly[data.Namespace] = true;
             }
             set.Add(data.TypeKey);
             counts[data.Namespace]++;
             if (data.IsAbstract) abstractCounts[data.Namespace]++;
+            if (!Diagnostics.LooksLikeDataType(data.Name, data.Kind, data.MethodCount))
+                dataOnly[data.Namespace] = false;
         }
 
         var result = new List<NamespaceMetric>();
@@ -608,8 +661,8 @@ public static class RepositoryAnalyzer
         foreach (var ns in members.Keys)
         {
             int ce = Efferent(members[ns], ns, edgesFrom, nsByKey).Count;
-            int ca = Afferent(members[ns], ns, edgesFrom, nsByKey).Count;
-            result.Add(NamespaceMetricOf(ns, counts[ns], abstractCounts[ns], ca, ce));
+            int ca = Afferent(members[ns], ns, edgesFrom, nsByKey, testKeys).Count;
+            result.Add(NamespaceMetricOf(ns, counts[ns], abstractCounts[ns], ca, ce, dataOnly[ns]));
         }
 
         return result.OrderBy(n => n.Name).ToList();
@@ -631,14 +684,22 @@ public static class RepositoryAnalyzer
         return efferent;
     }
 
-    /// <summary>In-repo types outside <paramref name="ns"/> that depend on a type in <paramref name="ns"/> (Ca).</summary>
+    /// <summary>
+    /// In-repo *production* types outside <paramref name="ns"/> that depend on a type in
+    /// <paramref name="ns"/> (Ca). Test-code referrers (<paramref name="testKeys"/>) are excluded so Ca
+    /// measures production fan-in only — consistent with the diagnosis layer, which treats test code as
+    /// non-actionable. This changes the raw <see cref="NamespaceMetric.AfferentCoupling"/> (and the
+    /// derived Instability / DistanceFromMainSequence) to a production-only number.
+    /// </summary>
     private static HashSet<string> Afferent(
         HashSet<string> inside, string ns,
-        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey)
+        Dictionary<string, HashSet<string>> edgesFrom, Dictionary<string, string> nsByKey,
+        HashSet<string> testKeys)
     {
         var afferent = new HashSet<string>();
         foreach (var (source, targets) in edgesFrom)
         {
+            if (testKeys.Contains(source)) continue; // test referrers are not production fan-in
             if (!nsByKey.TryGetValue(source, out var sourceNs) || sourceNs == ns) continue;
             if (targets.Any(inside.Contains)) afferent.Add(source);
         }
@@ -646,7 +707,8 @@ public static class RepositoryAnalyzer
     }
 
     /// <summary>Robert Martin's abstractness/instability/distance from afferent + efferent counts.</summary>
-    private static NamespaceMetric NamespaceMetricOf(string ns, int typeCount, int abstractCount, int ca, int ce)
+    private static NamespaceMetric NamespaceMetricOf(
+        string ns, int typeCount, int abstractCount, int ca, int ce, bool concreteDataOnly)
     {
         double instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
         double abstractness = typeCount == 0 ? 0.0 : (double)abstractCount / typeCount;
@@ -655,7 +717,7 @@ public static class RepositoryAnalyzer
         return new NamespaceMetric(
             ns, typeCount, abstractCount,
             Math.Round(abstractness, 2), ca, ce,
-            Math.Round(instability, 2), Math.Round(distance, 2));
+            Math.Round(instability, 2), Math.Round(distance, 2), concreteDataOnly);
     }
 
     // ---- File discovery / references. ----
@@ -805,6 +867,7 @@ public static class RepositoryAnalyzer
         public bool IsAbstract;
         public int Sloc;
         public int FieldCount;
+        public int InterfaceCount;
         public int DepthOfInheritance;
         public string? BaseTypeKey;
         public readonly HashSet<string> ReferencedKeys = new();
@@ -822,6 +885,9 @@ public static class RepositoryAnalyzer
             if (Kind.Length == 0) Kind = other.Kind;
             IsAbstract |= other.IsAbstract;
             if (other.FieldCount > FieldCount) FieldCount = other.FieldCount;
+            // Set-once symbol fact: sym.Interfaces is identical across partial declarations (Roslyn merges
+            // the base list into one symbol), so max adopts it from whichever partial populated it.
+            if (other.InterfaceCount > InterfaceCount) InterfaceCount = other.InterfaceCount;
             if (other.DepthOfInheritance > DepthOfInheritance) DepthOfInheritance = other.DepthOfInheritance;
             BaseTypeKey ??= other.BaseTypeKey;
             if (File.Length == 0 || (other.File.Length != 0 && string.CompareOrdinal(other.File, File) < 0))
