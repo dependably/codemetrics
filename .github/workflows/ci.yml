@@ -5,9 +5,10 @@
 # and on community pull requests.
 #
 #   secret-scan   TruffleHog verified-secret scan (same pinned digest as the suite)
-#   format        `dotnet format --verify-no-changes` (advisory: continue-on-error)
+#   format        `dotnet format --verify-no-changes` on the solution
 #   build-test    restore + build + xUnit tests (tests/CodeMetrics.Tests)
-#   release       (tags v* only) pack, SLSA build provenance (keyless OIDC), publish - L2
+#   release       (tags v* only) pack, SLSA build provenance (keyless OIDC), then publish to
+#                 nuget.org via Trusted Publishing (OIDC, no stored API key) - SLSA Build L2
 name: CI
 
 on:
@@ -58,13 +59,13 @@ jobs:
 
   format:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet format src/CodeMetrics/CodeMetrics.csproj --verify-no-changes
+      - run: dotnet restore CodeMetrics.slnx --locked-mode
+      - run: dotnet format CodeMetrics.slnx --verify-no-changes --no-restore
 
   build-test:
     runs-on: ubuntu-latest
@@ -77,37 +78,65 @@ jobs:
       # Build + run the xUnit suite (main project + tests/CodeMetrics.Tests) via the solution.
       - run: dotnet test CodeMetrics.slnx -c Release --no-restore
 
+  # Release the .nupkg with signed SLSA build provenance - runs only on a `v*` tag, and only
+  # after the gating jobs pass. Provenance is generated with GitHub's keyless OIDC/sigstore flow
+  # (no stored signing key) and covers the exact packed .nupkg by digest:
+  #   gh attestation verify <file>.nupkg -R dependably/codemetrics
+  # Publishing to nuget.org uses Trusted Publishing (OIDC): the id-token is exchanged for a
+  # short-lived, single-use key at publish time, so there is no long-lived NUGET_API_KEY. It
+  # requires a Trusted Publishing policy on nuget.org (Owner: dependably, Repo: codemetrics,
+  # Workflow: ci.yml) plus the nuget.org profile name in the NUGET_USER secret. The publish steps
+  # self-skip (not fail) when NUGET_USER is unset, so provenance + the GitHub Release still
+  # produce before publishing is configured.
   release:
-    needs: [secret-scan, build-test]
+    needs: [secret-scan, format, build-test]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: write # create the GitHub Release + upload the .nupkg
+      id-token: write # OIDC token: keyless sigstore signing + nuget.org Trusted Publishing
+      attestations: write # store the provenance attestation on the repo
+    env:
+      NUGET_USER: ${{ secrets.NUGET_USER }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
       - run: dotnet restore src/CodeMetrics/CodeMetrics.csproj --locked-mode
+      # Guard: the release tag MUST equal the csproj <Version>, or we would publish a package
+      # stamped with a different version than the tag names (and --skip-duplicate would silently
+      # swallow the mismatch). Fail loudly so a forgotten version bump can never ship mis-tagged.
+      - name: Verify tag matches package version
+        run: |
+          set -eu
+          TAG="${GITHUB_REF_NAME#v}"
+          VERSION="$(dotnet msbuild src/CodeMetrics/CodeMetrics.csproj -getProperty:Version | tr -d '[:space:]')"
+          echo "Release tag: v$TAG   csproj <Version>: $VERSION"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::Tag v$TAG does not match csproj <Version> $VERSION. Bump <Version> to $TAG (or fix the tag)."
+            exit 1
+          fi
+      # Pack ONCE into artifacts/. Every later step (attest, push, release upload) consumes these
+      # exact bytes - nothing is rebuilt, so the provenance covers precisely what ships.
       - run: dotnet pack src/CodeMetrics/CodeMetrics.csproj -c Release --no-restore -o artifacts
       - name: Attest build provenance
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
         with:
           subject-path: "artifacts/*.nupkg"
+      - name: NuGet login (Trusted Publishing -> short-lived key)
+        id: nuget-login
+        if: env.NUGET_USER != ''
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
       - name: Publish to nuget.org
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        if: env.NUGET_USER != ''
         run: |
           set -eu
-          if [ -z "${NUGET_API_KEY:-}" ]; then
-            echo "NUGET_API_KEY not set - skipping nuget.org push (provenance + GitHub Release still produced)."
-            exit 0
-          fi
           dotnet nuget push artifacts/*.nupkg \
             --source https://api.nuget.org/v3/index.json \
-            --api-key "$NUGET_API_KEY" --skip-duplicate
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --skip-duplicate
       - name: Publish .nupkg to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

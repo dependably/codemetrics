@@ -379,7 +379,7 @@ public class AppTests : IDisposable
     public void JsonSinkAbortDeletesTmpAndPreservesExistingFile()
     {
         var jsonPath = Path.Combine(_dir, "out.json");
-        var tmpPath  = jsonPath + ".tmp";
+        var tmpPath = jsonPath + ".tmp";
 
         // Pre-populate the final path to simulate a previous good run.
         const string sentinel = """{"was":"here"}""";
@@ -400,7 +400,7 @@ public class AppTests : IDisposable
     {
         WriteSrc("c.cs", "class C { void M() { } }");
         var jsonPath = Path.Combine(_dir, "out.json");
-        var tmpPath  = jsonPath + ".tmp";
+        var tmpPath = jsonPath + ".tmp";
 
         var (code, _, _) = Run(_dir, "--json", jsonPath);
 
