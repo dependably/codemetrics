@@ -79,8 +79,8 @@ public static class Diagnostics
     public static Severity ParameterBand(int parameters) => parameters switch
     {
         >= 10 => Severity.Medium,
-        >= 7  => Severity.Low,
-        _     => Severity.None,
+        >= 7 => Severity.Low,
+        _ => Severity.None,
     };
 
     /// <summary>
