@@ -97,6 +97,54 @@ public static class DependablyExceptions
         return result;
     }
 
+    // Validate the exception's selectors: at least one present, each a non-empty string,
+    // and (in a tool's own section) drawn only from the tool's applicable set.
+    private static void ValidateSelectors(
+        JsonElement entry, string rule, string source, IReadOnlyCollection<string> applicableSelectors)
+    {
+        var present = Selectors.Where(s => entry.TryGetProperty(s, out _)).ToList();
+        if (present.Count == 0)
+        {
+            throw new DependablyConfigException(
+                $"exception for rule \"{rule}\" needs at least one selector ({string.Join(", ", Selectors)})",
+                "EXCEPTION_NO_SELECTOR");
+        }
+
+        foreach (var sel in present)
+        {
+            if (string.IsNullOrWhiteSpace(GetString(entry, sel)))
+            {
+                throw new DependablyConfigException(
+                    $"exception selector \"{sel}\" for rule \"{rule}\" must be a non-empty string", "EXCEPTION_BAD_SELECTOR");
+            }
+
+            if (source == "own" && !applicableSelectors.Contains(sel))
+            {
+                throw new DependablyConfigException(
+                    $"exception selector \"{sel}\" is not applicable to this tool (applicable: {string.Join(", ", applicableSelectors)})",
+                    "EXCEPTION_BAD_SELECTOR");
+            }
+        }
+    }
+
+    // Parse the optional YYYY-MM-DD `expires` field, or null when absent.
+    private static DateOnly? ParseExpires(JsonElement entry, string rule)
+    {
+        if (!entry.TryGetProperty("expires", out var expEl))
+        {
+            return null;
+        }
+
+        var raw = expEl.ValueKind == JsonValueKind.String ? expEl.GetString() : null;
+        if (raw is null || !ExpiresPattern.IsMatch(raw) || !DateOnly.TryParse(raw, out var parsed))
+        {
+            throw new DependablyConfigException(
+                $"exception \"expires\" for rule \"{rule}\" must be a valid YYYY-MM-DD date", "EXCEPTION_BAD_EXPIRES");
+        }
+
+        return parsed;
+    }
+
     private static DependablyException ParseEntry(
         JsonElement entry,
         int index,
@@ -122,43 +170,8 @@ public static class DependablyExceptions
                 $"exception for rule \"{rule}\" is missing a non-empty \"reason\"", "EXCEPTION_MISSING_REASON");
         }
 
-        var present = Selectors.Where(s => entry.TryGetProperty(s, out _)).ToList();
-        if (present.Count == 0)
-        {
-            throw new DependablyConfigException(
-                $"exception for rule \"{rule}\" needs at least one selector ({string.Join(", ", Selectors)})",
-                "EXCEPTION_NO_SELECTOR");
-        }
-
-        foreach (var sel in present)
-        {
-            var value = GetString(entry, sel);
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                throw new DependablyConfigException(
-                    $"exception selector \"{sel}\" for rule \"{rule}\" must be a non-empty string", "EXCEPTION_BAD_SELECTOR");
-            }
-
-            if (source == "own" && !applicableSelectors.Contains(sel))
-            {
-                throw new DependablyConfigException(
-                    $"exception selector \"{sel}\" is not applicable to this tool (applicable: {string.Join(", ", applicableSelectors)})",
-                    "EXCEPTION_BAD_SELECTOR");
-            }
-        }
-
-        DateOnly? expires = null;
-        if (entry.TryGetProperty("expires", out var expEl))
-        {
-            var raw = expEl.ValueKind == JsonValueKind.String ? expEl.GetString() : null;
-            if (raw is null || !ExpiresPattern.IsMatch(raw) || !DateOnly.TryParse(raw, out var parsed))
-            {
-                throw new DependablyConfigException(
-                    $"exception \"expires\" for rule \"{rule}\" must be a valid YYYY-MM-DD date", "EXCEPTION_BAD_EXPIRES");
-            }
-
-            expires = parsed;
-        }
+        ValidateSelectors(entry, rule!, source, applicableSelectors);
+        var expires = ParseExpires(entry, rule!);
 
         if (source == "own" && knownRules is not null && !knownRules.Contains(rule))
         {
