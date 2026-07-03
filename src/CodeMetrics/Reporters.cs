@@ -72,6 +72,36 @@ public static class ConsoleReporter
             t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace));
 
         NamespaceTable(result.Namespaces, top);
+
+        SummarySection(result.Diagnoses, s.Types, meta.GateBreaches);
+    }
+
+    /// <summary>
+    /// The closing per-severity summary the README promises: diagnosis counts by band across the analyzed
+    /// types, plus a note when a `--fail-on` gate was tripped. Counts come from the (severity-ranked)
+    /// diagnosis list already rendered above.
+    /// </summary>
+    private static void SummarySection(IReadOnlyList<Diagnosis> diagnoses, int types, int gateBreaches)
+    {
+        Line('=');
+        Console.WriteLine("SUMMARY");
+        Line('=');
+
+        int crit = diagnoses.Count(d => d.Severity == Severity.Critical);
+        int high = diagnoses.Count(d => d.Severity == Severity.High);
+        int med = diagnoses.Count(d => d.Severity == Severity.Medium);
+        int low = diagnoses.Count(d => d.Severity == Severity.Low);
+
+        var parts = new List<string>();
+        if (crit > 0) parts.Add($"{crit} critical");
+        parts.Add($"{high} high");
+        parts.Add($"{med} moderate");
+        parts.Add($"{low} low");
+
+        Console.WriteLine($"  {diagnoses.Count} diagnoses ({string.Join(", ", parts)}) across {types} types");
+        if (gateBreaches > 0)
+            Console.WriteLine($"  {gateBreaches} finding(s) tripped the --fail-on gate");
+        Console.WriteLine();
     }
 
     private static void DiagnosesSection(IReadOnlyList<Diagnosis> diagnoses)
@@ -79,6 +109,7 @@ public static class ConsoleReporter
         Line('=');
         Console.WriteLine("DIAGNOSES  (interpreted findings; severity-ranked)");
         Line('=');
+        MetricLegend();
         if (diagnoses.Count == 0)
         {
             Console.WriteLine("  none");
@@ -86,13 +117,31 @@ public static class ConsoleReporter
             return;
         }
 
-        int subjW = Math.Min(40, diagnoses.Max(d => d.Subject.Length));
+        // Full identifiers are never truncated: the subject and location are the only keys the reader has
+        // to grep or jump to, so each column is sized to its widest value - padding (not the name) absorbs
+        // the slack. Each row also carries a one-line remediation hint for its diagnosis kind.
         int titleW = diagnoses.Max(d => d.Title.Length);
-        int locW = Math.Min(30, diagnoses.Max(d => d.Location.Length));
+        int subjW = diagnoses.Max(d => d.Subject.Length);
+        int locW = diagnoses.Max(d => d.Location.Length);
         foreach (var d in diagnoses)
+        {
+            var remediation = Diagnostics.Remediation(d.Kind);
+            var hint = remediation is null ? "" : $"  -> {remediation}";
             Console.WriteLine(
-                $"  {Diagnostics.Mark(d.Severity)}  {Clip(d.Title, titleW).PadRight(titleW)}  " +
-                $"{Clip(d.Subject, subjW).PadRight(subjW)}  {Clip(d.Location, locW).PadRight(locW)}  {d.Detail}");
+                $"  {Diagnostics.Mark(d.Severity)}  {d.Title.PadRight(titleW)}  " +
+                $"{d.Subject.PadRight(subjW)}  {d.Location.PadRight(locW)}  {d.Detail}{hint}");
+        }
+        Console.WriteLine();
+    }
+
+    // Compact expansion of the metric abbreviations used throughout the report (with the band/threshold
+    // that makes a value notable), so the reader does not have to hunt for the first parenthetical.
+    private static void MetricLegend()
+    {
+        Console.WriteLine("  legend  WMC weighted methods/class (large > ~100)   LCOM4 lack of cohesion (1 = cohesive; flagged >= 8)");
+        Console.WriteLine("          DIT depth of inheritance   MI maintainability index (0-100, higher better; flagged < 20)");
+        Console.WriteLine("          Ca/Ce afferent/efferent coupling (incoming/outgoing deps)");
+        Console.WriteLine("          A/I/D abstractness / instability / distance from main sequence (0-1; high D = zone of pain)");
         Console.WriteLine();
     }
 
@@ -111,11 +160,11 @@ public static class ConsoleReporter
         }
 
         int w = rows.Max(m => value(m).Length);
-        int nameW = Math.Min(48, rows.Max(m => $"{m.Type}.{m.Name}".Length));
+        int nameW = rows.Max(m => $"{m.Type}.{m.Name}".Length);
         foreach (var m in rows)
             Console.WriteLine(
                 $"  {Diagnostics.Mark(severity(m))} {value(m).PadLeft(w)}  " +
-                $"{Clip($"{m.Type}.{m.Name}", nameW).PadRight(nameW)}  {Where(m.File, m.StartLine)}");
+                $"{$"{m.Type}.{m.Name}".PadRight(nameW)}  {Where(m.File, m.StartLine)}");
         TruncationFooter(rows.Count, total, top);
         Console.WriteLine();
     }
@@ -136,9 +185,9 @@ public static class ConsoleReporter
         }
 
         int w = data.Max(r => r.Item1.Length);
-        int nameW = Math.Min(48, data.Max(r => r.Item2.Length));
+        int nameW = data.Max(r => r.Item2.Length);
         foreach (var (value, name, where) in data)
-            Console.WriteLine($"  {value.PadLeft(w)}  {Clip(name, nameW).PadRight(nameW)}  {where}");
+            Console.WriteLine($"  {value.PadLeft(w)}  {name.PadRight(nameW)}  {where}");
         TruncationFooter(data.Count, all.Count, top);
         Console.WriteLine();
     }
@@ -182,9 +231,6 @@ public static class ConsoleReporter
     }
 
     private static string Where(string file, int line) => $"{Path.GetFileName(file)}:{line}";
-
-    private static string Clip(string value, int width)
-        => value.Length <= width ? value : string.Concat(value.AsSpan(0, width - 1), "~");
 
     private static void Line(char c) => Console.WriteLine(new string(c, 64));
 }

@@ -362,7 +362,10 @@ public static class RepositoryAnalyzer
         data.Namespace = NamespaceOf(sym);
         data.Kind = sym.TypeKind.ToString().ToLowerInvariant();
         if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
+        {
             data.File = filePath;
+            data.StartLine = node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        }
         // Own-lines SLOC (already excluded from any enclosing type's SLOC by PopulateDeclFacts).
         data.Sloc += SourceLines.Sloc(node);
     }
@@ -425,7 +428,10 @@ public static class RepositoryAnalyzer
 
         // Pick a stable file deterministically (matters only for partial types spanning files).
         if (data.File.Length == 0 || string.CompareOrdinal(filePath, data.File) < 0)
+        {
             data.File = filePath;
+            data.StartLine = node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        }
 
         // Count this type's own lines only: subtract every directly-nested type-like declaration's span
         // so a nested type's lines are attributed to the nested type alone, not double-counted here too
@@ -562,7 +568,8 @@ public static class RepositoryAnalyzer
                 edges.Count,                // in-repo coupling (the actionable subset)
                 Lcom4(data.LcomMethods),
                 avgMi,
-                data.InterfaceCount));
+                data.InterfaceCount,
+                data.StartLine));
         }
 
         var namespaceMetrics = BuildNamespaceMetrics(types.Values, edgesFrom);
@@ -861,6 +868,7 @@ public static class RepositoryAnalyzer
         public string Name = "";
         public string Namespace = "";
         public string File = "";
+        public int StartLine;
         public string Kind = "";
         public bool IsAbstract;
         public int Sloc;
@@ -889,7 +897,10 @@ public static class RepositoryAnalyzer
             if (other.DepthOfInheritance > DepthOfInheritance) DepthOfInheritance = other.DepthOfInheritance;
             BaseTypeKey ??= other.BaseTypeKey;
             if (File.Length == 0 || (other.File.Length != 0 && string.CompareOrdinal(other.File, File) < 0))
+            {
                 File = other.File;
+                StartLine = other.StartLine; // keep the line consistent with the chosen declaration file
+            }
 
             // Accumulating facts.
             Sloc += other.Sloc;

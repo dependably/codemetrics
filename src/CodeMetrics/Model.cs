@@ -39,7 +39,12 @@ public sealed record TypeMetric(
     // Error-type interfaces (unresolved framework contracts under the reference-free
     // compilation) are intentionally counted - the adapter shape is exactly "implements many external
     // interfaces". Defaults to 0 so existing positional constructions stay valid.
-    int InterfaceCount = 0);
+    int InterfaceCount = 0,
+    // Appended (JSON-stable): 1-based line of the type's (deterministically-picked) declaration, so a
+    // type-level diagnosis can carry a `file:line` locus like the method rows do. Chosen alongside File
+    // in RepositoryAnalyzer (min-ordinal path for partial types). Defaults to 0 for positional
+    // constructions in tests that do not model a source location.
+    int StartLine = 0);
 
 public sealed record NamespaceMetric(
     string Name,

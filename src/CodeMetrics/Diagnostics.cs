@@ -108,6 +108,15 @@ public static class Diagnostics
         return worst;
     }
 
+    // ---- Threshold annotations for diagnosis detail lines: show which bound a value tripped, so the
+    // reader does not have to memorize the bands (e.g. "cyclomatic 48 (>20)"). Empty when within bound. ----
+
+    /// <summary>Appends <c>" (&gt;=t)"</c> when <paramref name="v"/> is at or above the threshold <paramref name="t"/>.</summary>
+    private static string Over(int v, int t) => v >= t ? $" (>={t})" : "";
+
+    /// <summary>Appends <c>" (&lt;t)"</c> when <paramref name="v"/> is below the threshold <paramref name="t"/>.</summary>
+    private static string Under(double v, double t) => v < t ? $" (<{t:0})" : "";
+
     // ---- Test-code detection: test classes legitimately have many independent methods (high LCOM4)
     // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
 
@@ -168,7 +177,8 @@ public static class Diagnostics
             return new Diagnosis("complex-hotspot", "Unmaintainable hotspot",
                 Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex)),
                 subject, loc,
-                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
+                $"cyclomatic {m.Cyclomatic}{Over(m.Cyclomatic, 21)}, cognitive {m.Cognitive}{Over(m.Cognitive, 25)}, " +
+                $"MI {m.MaintainabilityIndex:0.0}{Under(m.MaintainabilityIndex, 30)}");
 
         // General "complex method" - evaluated BEFORE the deep-nesting / long-parameter-list labels
         // so a High/Critical-band method reports its true severity instead of being masked by a
@@ -179,17 +189,18 @@ public static class Diagnostics
         var band = MethodSeverity(m);
         if (band >= Severity.High)
             return new Diagnosis("complex-method", "Complex method", band, subject, loc,
-                $"cyclomatic {m.Cyclomatic}, cognitive {m.Cognitive}, MI {m.MaintainabilityIndex:0.0}");
+                $"cyclomatic {m.Cyclomatic}{Over(m.Cyclomatic, 21)}, cognitive {m.Cognitive}{Over(m.Cognitive, 25)}, " +
+                $"MI {m.MaintainabilityIndex:0.0}{Under(m.MaintainabilityIndex, 20)}");
 
         if (m.MaxNesting >= 4)
             return new Diagnosis("deep-nesting", "Deeply nested method",
                 Nesting(m.MaxNesting), subject, loc,
-                $"max nesting depth {m.MaxNesting} (cognitive {m.Cognitive})");
+                $"max nesting depth {m.MaxNesting}{Over(m.MaxNesting, 4)} (cognitive {m.Cognitive})");
 
         if (m.Parameters >= 7)
             return new Diagnosis("long-parameter-list", "Long parameter list",
                 ParameterBand(m.Parameters), subject, loc,
-                $"{m.Parameters} parameters - consider a parameter object");
+                $"{m.Parameters} parameters{Over(m.Parameters, 7)} - consider a parameter object");
 
         return null;
     }
@@ -198,7 +209,10 @@ public static class Diagnostics
     public static IEnumerable<Diagnosis> ForType(TypeMetric t)
     {
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
-        var loc = System.IO.Path.GetFileName(t.File);
+        // file:line locus (line 0 when the caller did not model a source location, e.g. unit tests).
+        var loc = t.StartLine > 0
+            ? $"{System.IO.Path.GetFileName(t.File)}:{t.StartLine}"
+            : System.IO.Path.GetFileName(t.File);
 
         // God class: depends on much *and* actually does a lot of work - and is EITHER internally
         // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
@@ -233,10 +247,23 @@ public static class Diagnostics
         var isGodClass = t.FieldCount >= 1 && t.InRepoCoupling >= 15 && t.MethodCount >= 8
             && ((t.Lcom4 >= 3 && t.WeightedMethods >= 20) || t.WeightedMethods >= 150);
         if (isGodClass)
-            yield return new Diagnosis("god-class", "God class",
-                t.InRepoCoupling >= 30 || t.Lcom4 >= 6 || t.WeightedMethods >= 150 ? Severity.High : Severity.Medium,
-                t.Name, loc,
-                $"in-repo coupling {t.InRepoCoupling}, LCOM4 {t.Lcom4}, {t.MethodCount} methods, WMC {t.WeightedMethods}");
+        {
+            // HIGH requires the offender to be over threshold on *multiple* independent dimensions
+            // (size/WMC, coupling, cohesion) - or to be flatly oversized (WMC >= 150). A pure-coupling
+            // offender (high in-repo coupling but modest size and cohesion) is only MODERATE: coupling
+            // alone must not outrank a large, incohesive class. Before this, coupling >= 30 *by itself*
+            // raised HIGH, so a wide DI/wiring class outranked a 44-method / WMC-115 controller.
+            const int SizeHigh = 100, CouplingHigh = 30, CohesionHigh = 6, OversizedWmc = 150;
+            int highDimensions = (t.WeightedMethods >= SizeHigh ? 1 : 0)
+                               + (t.InRepoCoupling >= CouplingHigh ? 1 : 0)
+                               + (t.Lcom4 >= CohesionHigh ? 1 : 0);
+            var severity = t.WeightedMethods >= OversizedWmc || highDimensions >= 2
+                ? Severity.High : Severity.Medium;
+            yield return new Diagnosis("god-class", "God class", severity, t.Name, loc,
+                $"WMC {t.WeightedMethods}{Over(t.WeightedMethods, SizeHigh)}, " +
+                $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, CouplingHigh)}, " +
+                $"LCOM4 {t.Lcom4}{Over(t.Lcom4, CohesionHigh)}, {t.MethodCount} methods");
+        }
 
         // Fragile base class: complex and widely inherited - changes ripple to subclasses. This
         // measures an ORTHOGONAL axis (inheritance fan-out) from god-class/low-cohesion (cohesion)

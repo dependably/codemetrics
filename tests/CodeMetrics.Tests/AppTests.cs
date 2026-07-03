@@ -164,6 +164,36 @@ public class AppTests : IDisposable
         Assert.Contains("src.cs:", diag);
     }
 
+    [Fact]
+    public void DiagnosesSectionShowsMetricLegend()
+    {
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        // The abbreviations used throughout the report are expanded once, up front, under DIAGNOSES.
+        var diag = Section(outp, "DIAGNOSES", "METHODS BY CYCLOMATIC COMPLEXITY");
+        Assert.Contains("legend", diag);
+        Assert.Contains("WMC", diag);
+        Assert.Contains("LCOM4", diag);
+        Assert.Contains("A/I/D", diag);
+    }
+
+    [Fact]
+    public void ReportEndsWithPerSeveritySummary()
+    {
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        // The README promises a closing per-severity summary; RichSource's one moderate diagnosis appears
+        // in it (0 high, 1 moderate) across the analyzed types.
+        Assert.Contains("SUMMARY", outp);
+        Assert.Contains("moderate", outp);
+        Assert.Contains("across", outp);
+        Assert.Contains("types", outp);
+    }
+
     // Returns the console text between the `start` header and the `end` header (exclusive of end).
     private static string Section(string output, string start, string end)
     {
