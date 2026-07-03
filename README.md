@@ -19,10 +19,15 @@ This puts the `codemetrics` command on your PATH.
 ## Usage
 
 ```bash
-codemetrics <path>                            # human report
-codemetrics <path> --format json              # JSON on stdout
-codemetrics <path> --fail-on severity=high    # CI gate: exit 1 if any finding is >= high
+codemetrics ./src                             # human report
+codemetrics ./src --format json               # JSON on stdout
+codemetrics ./src --fail-on severity=high     # CI gate: exit 1 if any finding is >= high
 ```
+
+`<path>` is a file, directory, `.csproj`, or `.sln`. The human report lists the worst
+methods, types, and namespaces by metric, followed by the interpreted diagnoses (god
+class, unmaintainable hotspot, low cohesion, ...) and a per-severity summary. Exit code
+is `0` (clean), `1` (a finding tripped the `--fail-on` gate), or `2` (usage error).
 
 Run `codemetrics --help` for all options (`--json`, `--top`, `--no-semantic`, `--exclude`,
 `--config`, and the full `--fail-on` gate).
