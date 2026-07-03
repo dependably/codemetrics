@@ -23,7 +23,8 @@ public sealed record CliOptions(
     IReadOnlyList<string> Exclude,
     IReadOnlyDictionary<string, double> FailOn,
     string? ConfigPath,
-    Severity? FailOnSeverity = null);
+    Severity? FailOnSeverity = null,
+    IReadOnlyList<DependablyException>? Exceptions = null);
 
 public static class CliArgs
 {
@@ -262,8 +263,9 @@ public static class CliArgs
         w.WriteLine("                  severity=<critical|high|moderate|low|info> (any diagnosis at-or-");
         w.WriteLine("                  above the level), or <metric>=<number> where metric is");
         w.WriteLine("                  cyclomatic|cognitive|nesting|lcom4|coupling (max) or mi (min)");
-        w.WriteLine("  --config <file> .dependably-check JSON to read failOn/exclude defaults from.");
-        w.WriteLine("                  Discovered from <path> up to the repo root when omitted; CLI");
+        w.WriteLine("  --config <file> .dependably JSON to read rules/failOn/exclude/exceptions from");
+        w.WriteLine("                  (.dependably-check is the deprecated alias filename). Discovered");
+        w.WriteLine("                  from <path> up to the repo root when omitted; CLI");
         w.WriteLine("                  --fail-on/--exclude override/extend it.");
         w.WriteLine("  --help          print this usage and exit 0");
         w.WriteLine("  --version       print the tool version and exit 0");

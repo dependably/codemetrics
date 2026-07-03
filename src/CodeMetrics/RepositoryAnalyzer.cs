@@ -52,17 +52,22 @@ public static class RepositoryAnalyzer
     {
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxDegree) };
 
+        // A shared, thread-safe applier: metric violations (per-metric threshold breaches) matching a
+        // .dependably exception are grandfathered so they do not gate (spec §6). Suppressed/unused/
+        // expired notices are surfaced on the report for the caller to print to stderr.
+        var exceptions = new ExceptionApplier(options.Exceptions, DateOnly.FromDateTime(DateTime.UtcNow));
+
         return options.NoSemantic
-            ? AnalyzeSyntactic(options, methodSink, parallel)
-            : AnalyzeSemantic(options, methodSink, parallel);
+            ? AnalyzeSyntactic(options, methodSink, parallel, exceptions)
+            : AnalyzeSemantic(options, methodSink, parallel, exceptions);
     }
 
     // ---- Syntactic-only tier: parse, measure, discard. Constant memory, no compilation. ----
 
     private static AnalysisReport AnalyzeSyntactic(
-        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
+        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel, ExceptionApplier exceptions)
     {
-        var global = new ThreadState(options.Top, options.FailOn);
+        var global = new ThreadState(options.Top, options.FailOn, exceptions);
         var merge = new object();
         var counters = new Counters();
         var seen = options.NoDedup ? null : new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
@@ -70,7 +75,7 @@ public static class RepositoryAnalyzer
         Parallel.ForEach(
             EnumerateFiles(options.Path, options.Exclude),
             parallel,
-            () => new ThreadState(options.Top, options.FailOn),
+            () => new ThreadState(options.Top, options.FailOn, exceptions),
             (file, _, local) =>
             {
                 Interlocked.Increment(ref counters.Discovered);
@@ -97,13 +102,13 @@ public static class RepositoryAnalyzer
         var severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
         var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + severityBreaches);
         return new AnalysisReport(meta, summary, global.Offenders(),
-            Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>(), diagnoses);
+            Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>(), diagnoses, exceptions.Notices());
     }
 
     // ---- Semantic tier: one compilation, models extracted-and-released, parallel over trees. ----
 
     private static AnalysisReport AnalyzeSemantic(
-        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel)
+        CliOptions options, Action<MethodMetric>? methodSink, ParallelOptions parallel, ExceptionApplier exceptions)
     {
         var (trees, counters) = ParseTrees(options);
 
@@ -121,14 +126,14 @@ public static class RepositoryAnalyzer
             LoadReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-        var global = new ThreadState(options.Top, options.FailOn);
+        var global = new ThreadState(options.Top, options.FailOn, exceptions);
         var types = new Dictionary<string, TypeData>();
         var merge = new object();
 
         Parallel.ForEach(
             trees,
             parallel,
-            () => (state: new ThreadState(options.Top, options.FailOn), types: new Dictionary<string, TypeData>()),
+            () => (state: new ThreadState(options.Top, options.FailOn, exceptions), types: new Dictionary<string, TypeData>()),
             (tree, _, local) =>
             {
                 var model = compilation.GetSemanticModel(tree);
@@ -156,12 +161,12 @@ public static class RepositoryAnalyzer
 
         var (typeMetrics, namespaceMetrics) = Reduce(types);
         var summary = global.BuildSummary(typeMetrics.Count);
-        int typeGateBreaches = CountTypeGateBreaches(typeMetrics, options.FailOn);
+        int typeGateBreaches = CountTypeGateBreaches(typeMetrics, options.FailOn, exceptions);
         var diagnoses = BuildDiagnoses(global.Flagged(), typeMetrics, namespaceMetrics);
         int severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
         var meta = BuildMeta(options, counters, global.FileCount,
             global.GateBreaches + typeGateBreaches + severityBreaches);
-        return new AnalysisReport(meta, summary, global.Offenders(), typeMetrics, namespaceMetrics, diagnoses);
+        return new AnalysisReport(meta, summary, global.Offenders(), typeMetrics, namespaceMetrics, diagnoses, exceptions.Notices());
     }
 
     private static Meta BuildMeta(CliOptions options, Counters counters, int analyzed, int gateBreaches)
@@ -199,14 +204,18 @@ public static class RepositoryAnalyzer
             .ToList();
     }
 
-    private static int CountTypeGateBreaches(IReadOnlyList<TypeMetric> types, IReadOnlyDictionary<string, double> failOn)
+    private static int CountTypeGateBreaches(
+        IReadOnlyList<TypeMetric> types, IReadOnlyDictionary<string, double> failOn, ExceptionApplier exceptions)
     {
         if (failOn.Count == 0) return 0;
         int breaches = 0;
         foreach (var t in types)
         {
-            if (failOn.TryGetValue("lcom4", out var lc) && t.Lcom4 > lc) breaches++;
-            if (failOn.TryGetValue("coupling", out var cp) && t.InRepoCoupling > cp) breaches++;
+            // A type-level metric violation carries the type name as its symbol (spec §6 Type/Type.Member).
+            if (failOn.TryGetValue("lcom4", out var lc) && t.Lcom4 > lc
+                && !exceptions.IsSuppressed("lcom4", t.File, t.Name)) breaches++;
+            if (failOn.TryGetValue("coupling", out var cp) && t.InRepoCoupling > cp
+                && !exceptions.IsSuppressed("coupling", t.File, t.Name)) breaches++;
         }
         return breaches;
     }
@@ -938,6 +947,7 @@ public static class RepositoryAnalyzer
         private readonly TopN _byLowestMi;
         private readonly TopNComposite<(int Severity, int Magnitude, string File, int Line)> _flagged;
         private readonly IReadOnlyDictionary<string, double> _failOn;
+        private readonly ExceptionApplier _exceptions;
 
         // Fully-ordered priority for the flagged-diagnoses heap: severity band, then a metric magnitude,
         // then a file/line tiebreak - so which methods survive the eviction boundary is input-determined,
@@ -971,7 +981,7 @@ public static class RepositoryAnalyzer
         private static Severity FlaggedBand(MethodMetric m)
             => Diagnostics.Max(Diagnostics.MethodSeverity(m), Diagnostics.ParameterBand(m.Parameters));
 
-        public ThreadState(int top, IReadOnlyDictionary<string, double> failOn)
+        public ThreadState(int top, IReadOnlyDictionary<string, double> failOn, ExceptionApplier exceptions)
         {
             _byCyclomatic = new TopN(top, m => m.Cyclomatic, largest: true);
             _byCognitive = new TopN(top, m => m.Cognitive, largest: true);
@@ -979,6 +989,7 @@ public static class RepositoryAnalyzer
             // Candidate pool for method-level diagnoses - keep the worst few dozen by composite priority.
             _flagged = new TopNComposite<(int, int, string, int)>(Math.Max(50, top), FlaggedKey, FlaggedOrder);
             _failOn = failOn;
+            _exceptions = exceptions;
         }
 
         public void Add(MethodMetric m)
@@ -999,10 +1010,18 @@ public static class RepositoryAnalyzer
         private void EvalGate(MethodMetric m)
         {
             if (_failOn.Count == 0) return;
-            if (_failOn.TryGetValue("cyclomatic", out var cy) && m.Cyclomatic > cy) GateBreaches++;
-            if (_failOn.TryGetValue("cognitive", out var co) && m.Cognitive > co) GateBreaches++;
-            if (_failOn.TryGetValue("nesting", out var ne) && m.MaxNesting > ne) GateBreaches++;
-            if (_failOn.TryGetValue("mi", out var mi) && m.MaintainabilityIndex < mi) GateBreaches++;
+            // A method-level metric violation carries "Type.Name" as its symbol so a .dependably
+            // exception with a `symbol` selector (spec §6) can grandfather it. `mi` fails BELOW its
+            // threshold; every other metric fails ABOVE.
+            var symbol = $"{m.Type}.{m.Name}";
+            if (_failOn.TryGetValue("cyclomatic", out var cy) && m.Cyclomatic > cy
+                && !_exceptions.IsSuppressed("cyclomatic", m.File, symbol)) GateBreaches++;
+            if (_failOn.TryGetValue("cognitive", out var co) && m.Cognitive > co
+                && !_exceptions.IsSuppressed("cognitive", m.File, symbol)) GateBreaches++;
+            if (_failOn.TryGetValue("nesting", out var ne) && m.MaxNesting > ne
+                && !_exceptions.IsSuppressed("nesting", m.File, symbol)) GateBreaches++;
+            if (_failOn.TryGetValue("mi", out var mi) && m.MaintainabilityIndex < mi
+                && !_exceptions.IsSuppressed("mi", m.File, symbol)) GateBreaches++;
         }
 
         public void Merge(ThreadState other)
