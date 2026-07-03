@@ -266,6 +266,61 @@ public class DiagnosticsTests
             d => d.Kind == "low-cohesion");
     }
 
+    // ---- Hub / high fan-out: names DI/startup facades without mislabeling them "god class". ----
+
+    [Fact]
+    public void HubFlaggedForHighFanOutStatelessFacade()
+    {
+        // ServiceRegistration shape: high in-repo fan-out (coupling 68) but small work (WMC 29) and
+        // stateless (FieldCount 0). The god-class rule excludes it; the hub rule names it instead - MEDIUM,
+        // since the fan-out reaches the High coupling band (>= 40). Fails on old code: "hub" did not exist.
+        var ds = Diagnostics.ForType(Type(name: "ServiceRegistration", inRepo: 68, lcom: 6, methodCount: 8, wmc: 29, fieldCount: 0)).ToList();
+        var hub = Assert.Single(ds, d => d.Kind == "hub");
+        Assert.Equal(Severity.Medium, hub.Severity);
+        Assert.DoesNotContain(ds, d => d.Kind == "god-class");
+    }
+
+    [Fact]
+    public void HubIsLowForModerateFanOut()
+    {
+        // Fan-out in the Medium coupling band (20-39) is a hub but only LOW severity - informational.
+        var hub = Diagnostics.ForType(Type(name: "WiringFacade", inRepo: 22, lcom: 2, methodCount: 8, wmc: 18, fieldCount: 2))
+            .First(d => d.Kind == "hub");
+        Assert.Equal(Severity.Low, hub.Severity);
+    }
+
+    [Fact]
+    public void HubNotFlaggedForGodClassOrIncohesiveType()
+    {
+        // A genuine god class keeps its stronger label - no double-classification as a hub.
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "MavenController", inRepo: 46, lcom: 2, methodCount: 28, wmc: 180, fieldCount: 4)),
+            d => d.Kind == "hub");
+        // A low-cohesion type is likewise not also a hub.
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "SchemaInitializer", inRepo: 20, lcom: 20, methodCount: 24, wmc: 24, fieldCount: 2)),
+            d => d.Kind == "hub");
+    }
+
+    [Fact]
+    public void HubNotFlaggedForMidSizeControllerThatDoesRealWork()
+    {
+        // High fan-out but WMC 95 (>= the small-work ceiling of 50): it does real work, so it is a
+        // (possibly large) worker, NOT a hub facade. Must not be relabeled a hub.
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "OrgController", inRepo: 30, lcom: 2, methodCount: 20, wmc: 95, fieldCount: 4)),
+            d => d.Kind == "hub");
+    }
+
+    [Fact]
+    public void HubNotFlaggedForOrdinaryLowFanOutType()
+    {
+        // Fan-out below the hub floor (< 20) is an ordinary collaborator, not a hub.
+        Assert.DoesNotContain(
+            Diagnostics.ForType(Type(name: "Plain", inRepo: 10, lcom: 2, methodCount: 5, wmc: 10, fieldCount: 1)),
+            d => d.Kind == "hub");
+    }
+
     [Theory]
     [InlineData("App", "Foo", "src/Foo.cs", false)]
     [InlineData("App", "FooTests", "src/FooTests.cs", true)]

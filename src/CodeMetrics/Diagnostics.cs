@@ -65,6 +65,21 @@ public static class Diagnostics
         _ => Severity.None,
     };
 
+    /// <summary>
+    /// Depth-of-inheritance band. A shallow hierarchy (object plus a level or two, DIT &lt;= 2) is the
+    /// norm and carries no severity; risk climbs with each additional level as base-class changes ripple
+    /// further. Used to give the DEPTH OF INHERITANCE table the same HIGH/MED/OK column the method tables
+    /// carry, and to let that table suppress itself when the deepest type is still shallow (DIT &lt;= 2 =>
+    /// None for every row).
+    /// </summary>
+    public static Severity Depth(int v) => v switch
+    {
+        >= 6 => Severity.High,
+        >= 4 => Severity.Medium,
+        >= 3 => Severity.Low,
+        _ => Severity.None,
+    };
+
     /// <summary>The worst per-metric band for a method - drives method ranking and the flagged-method list.</summary>
     public static Severity MethodSeverity(MethodMetric m)
         => Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex), Nesting(m.MaxNesting));
@@ -300,11 +315,42 @@ public static class Diagnostics
         // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
         // inflate it (a resolved base type is not an error type).
         const int InterfaceAdapterFloor = 4;
-        if (!isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
-            && t.InterfaceCount < InterfaceAdapterFloor)
+        var isLowCohesion = !isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
+            && t.InterfaceCount < InterfaceAdapterFloor;
+        if (isLowCohesion)
             yield return new Diagnosis("low-cohesion", "Low cohesion",
                 Severity.Medium, t.Name, loc,
                 $"LCOM4 {t.Lcom4} - {t.Lcom4} unrelated method clusters; consider splitting");
+
+        // Hub / high fan-out: a type with a lot of in-repo fan-out (it depends on many other types) but
+        // that is itself SMALL - low weighted-method work. This is the DI/startup facade or composition
+        // root: a `ServiceRegistration` (coupling 68, WMC 29), a wiring facade, a `*StartupExtensions`.
+        // The god-class rule deliberately does NOT flag these (its FieldCount>=1 guard excludes the
+        // stateless ones, and its WMC/LCOM4 floors excuse the trivial composition roots), so before this
+        // rule they surfaced only implicitly in the coupling table. Naming them - at LOW/MEDIUM, never
+        // "god class" - tells the reader the wide fan-out is a recognised hub shape, not an unclassified
+        // smell.
+        //
+        // "Fan-out" here is efferent in-repo coupling (the same actionable number god-class keys off);
+        // codemetrics does not model a per-type afferent count. The discriminators:
+        //   * InRepoCoupling >= 20 (Medium band) - genuinely high fan-out, not an ordinary collaborator.
+        //   * WeightedMethods < 50 - it is SMALL: it wires rather than works. This is what separates a hub
+        //     from a mid-size/large controller (WMC 82-180), which does real work and is NOT relabeled a hub.
+        //   * Gated behind !isGodClass && !isLowCohesion so a genuine god class / incohesive type keeps its
+        //     stronger label and a type is never double-classified. LCOM4 is intentionally NOT gated: the
+        //     stateless facades this targets have a high LCOM4 by construction (every method its own
+        //     component - exactly why the god-class FieldCount guard exists), so requiring low cohesion here
+        //     would exclude the very shapes the rule is for.
+        // Severity is MEDIUM once the fan-out reaches the High coupling band (>= 40) and LOW otherwise - a
+        // hub is informational, not a defect.
+        const int HubCouplingFloor = 20, HubWmcCeiling = 50;
+        if (!isGodClass && !isLowCohesion
+            && t.InRepoCoupling >= HubCouplingFloor && t.WeightedMethods < HubWmcCeiling)
+            yield return new Diagnosis("hub", "Hub / high fan-out",
+                InRepoCoupling(t.InRepoCoupling) >= Severity.High ? Severity.Medium : Severity.Low,
+                t.Name, loc,
+                $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, HubCouplingFloor)}, " +
+                $"WMC {t.WeightedMethods}, LCOM4 {t.Lcom4} - wide fan-out but small; a facade/composition root, not a god class");
     }
 
     // Name suffixes that mark a type as a data holder rather than a behavior/logic type. An
@@ -373,7 +419,7 @@ public static class Diagnostics
     public static string Category(string kind) => kind switch
     {
         "god-class" or "low-cohesion" => "cohesion",
-        "fragile-base" or "architectural-rigidity" => "architecture",
+        "fragile-base" or "architectural-rigidity" or "hub" => "architecture",
         _ => "complexity",
     };
 
@@ -388,6 +434,7 @@ public static class Diagnostics
         "deep-nesting" => "Flatten with guard clauses or early returns.",
         "long-parameter-list" => "Introduce a parameter object.",
         "architectural-rigidity" => "Introduce abstractions to invert dependencies on this namespace.",
+        "hub" => "Often an intentional facade/composition root; keep the fan-out deliberate and thin.",
         _ => null, // dispatch-table reads as a flat lookup; usually benign
     };
 

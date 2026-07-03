@@ -513,15 +513,19 @@ public class AppTests : IDisposable
         Assert.Contains("showing top 1 of 3", section);
     }
 
-    // tied type rows (all deriving object -> DIT 1) must resolve to a deterministic
-    // Namespace-then-Name ordinal order rather than nondeterministic dictionary order, so JSON/console
-    // diffs are stable in CI. Pins the tie-break contract for the DEPTH OF INHERITANCE table.
+    // tied type rows must resolve to a deterministic Namespace-then-Name ordinal order rather than
+    // nondeterministic dictionary order, so JSON/console diffs are stable in CI. Pins the tie-break
+    // contract for the DEPTH OF INHERITANCE table. The three leaves each derive through Base -> Mid, so
+    // they tie at DIT 3 (a depth that clears the DEPTH-OF-INHERITANCE flag threshold, so the table renders
+    // rather than being suppressed as "no inheritance-depth findings").
     private const string TiedInheritance = """
         namespace N
         {
-            public class Zebra { public void M() { } }
-            public class Apple { public void M() { } }
-            public class Mango { public void M() { } }
+            public class Base { public void B() { } }
+            public class Mid : Base { public void D() { } }
+            public class Zebra : Mid { public void M() { } }
+            public class Apple : Mid { public void M() { } }
+            public class Mango : Mid { public void M() { } }
         }
         """;
 
@@ -538,6 +542,63 @@ public class AppTests : IDisposable
         int zebra = section.IndexOf("Zebra", StringComparison.Ordinal);
         Assert.InRange(apple, 0, section.Length);
         Assert.True(apple < mango && mango < zebra, "tied DIT rows must sort Apple < Mango < Zebra (ordinal)");
+    }
+
+    // A stateless wiring facade: one method taking `deps` in-repo interface parameters, so its in-repo
+    // fan-out (class coupling) is high while its weighted-method work stays tiny - the Hub / high-fan-out
+    // shape, and a high-coupling row for the CLASS COUPLING table.
+    private static string FacadeSource(int deps)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("namespace N;");
+        for (var i = 0; i < deps; i++) sb.AppendLine($"public interface I{i} {{ }}");
+        sb.Append("public static class Registry { public static void Wire(");
+        sb.Append(string.Join(", ", Enumerable.Range(0, deps).Select(i => $"I{i} a{i}")));
+        sb.AppendLine(") { } }");
+        return sb.ToString();
+    }
+
+    // the type-metric tables now carry the same severity column the METHODS tables do, so
+    // the reader can tell whether a coupling number is alarming. Fails on old code: the CLASS COUPLING
+    // table had no severity banner. Registry's in-repo coupling of 20 lands in the Medium band -> "moderate".
+    [Fact]
+    public void TypeTablesCarrySeverityColumn()
+    {
+        WriteSrc("facade.cs", FacadeSource(20));
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        var section = Section(outp, "TYPES BY CLASS COUPLING", "TYPES BY LACK OF COHESION");
+        Assert.Contains("Registry", section);
+        Assert.Contains("moderate", section); // in-repo coupling 20 -> Medium band banner
+    }
+
+    // the Hub / high fan-out diagnosis names a wide-fan-out facade instead of leaving it
+    // implicit (or mislabeling it a god class). Fails on old code: the diagnosis did not exist.
+    [Fact]
+    public void HubDiagnosisNamesHighFanOutFacade()
+    {
+        WriteSrc("facade.cs", FacadeSource(20));
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        Assert.Contains("Hub / high fan-out", outp);
+        Assert.DoesNotContain("God class", outp); // named as a hub, not mislabeled a god class
+    }
+
+    // a worst-offenders table with nothing over its threshold is suppressed to a single max
+    // line instead of printing a noisy all-shallow list. RichSource's types derive object (DIT 1), so the
+    // DEPTH OF INHERITANCE table collapses. Fails on old code: it printed the full (all-1) DIT table.
+    [Fact]
+    public void ShallowDepthTableIsSuppressedToMaxLine()
+    {
+        WriteSrc("src.cs", RichSource);
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        var section = Section(outp, "TYPES BY DEPTH OF INHERITANCE", "NAMESPACES");
+        Assert.Contains("no inheritance-depth findings", section);
+        Assert.DoesNotContain("moderate", section); // no per-row banners: the table body is gone
     }
 
     // UnauthorizedAccessException from File.OpenRead on a config file must reach the
