@@ -32,6 +32,45 @@ is `0` (clean), `1` (a finding tripped the `--fail-on` gate), or `2` (usage erro
 Run `codemetrics --help` for all options (`--json`, `--top`, `--no-semantic`, `--exclude`,
 `--config`, and the full `--fail-on` gate).
 
+## Configuration (`.dependably`)
+
+codemetrics reads a shared, suite-wide `.dependably` JSON file, discovered by walking up from the
+analysis target to the repository root (or point at one with `--config <file>`). It reads the
+`common` section and its own `codemetrics` section; the tool section overrides `common` for scalars,
+unions the list keys, and merges `rules` per metric id.
+
+```jsonc
+{
+  "version": 1,
+  "codemetrics": {
+    // Per-metric threshold gate. Every metric uses "max" (fail-above) except "mi", which uses
+    // "min" (fail-below). A severity of "off" disables that metric's gate.
+    "rules": {
+      "cyclomatic": ["error", { "max": 25 }],
+      "cognitive":  ["error", { "max": 30 }],
+      "nesting":    ["error", { "max": 5 }],
+      "lcom4":      ["error", { "max": 4 }],
+      "coupling":   ["error", { "max": 20 }],
+      "mi":         ["error", { "min": 20 }]
+    },
+    // Gate on interpreted-diagnosis severity (the same ladder --fail-on severity= accepts).
+    "failOn": { "severity": "high" },
+    "exclude": ["**/Generated/**", "Migrations"],
+    // Grandfather specific metric violations so they no longer gate. Selectors are AND-ed;
+    // codemetrics findings carry path (file glob), symbol (Type or Type.Member), and id (metric).
+    "exceptions": [
+      { "rule": "cyclomatic", "path": "src/Parser/**", "symbol": "Parser.ParseExpression",
+        "reason": "grandfathered; refactor tracked in #142", "expires": "2027-06-30" }
+    ]
+  }
+}
+```
+
+CLI options merge over the file: `--fail-on` overrides a metric threshold (or severity) and
+`--exclude` extends the globs. `.dependably-check` is the deprecated alias filename and is still
+read (with a stderr warning) during the migration window; the legacy `failOn.<metric>: N` form is a
+deprecated alias for `rules: { "<metric>": ["error", { "max": N }] }`.
+
 ## License
 
 Apache-2.0. Part of the Dependably tool suite.

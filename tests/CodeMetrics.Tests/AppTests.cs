@@ -366,6 +366,47 @@ public class AppTests : IDisposable
         Assert.Equal(2, code);
     }
 
+    // A .dependably exception matching the offending file grandfathers a metric violation: the gate
+    // that would otherwise trip (exit 1) is suppressed and the run exits 0 with a stderr note.
+    [Fact]
+    public void ExceptionSuppressesMetricGateBreach()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        WriteSrc(".dependably",
+            """{ "codemetrics": { "exceptions": [{ "rule": "cyclomatic", "path": "c.cs", "reason": "grandfathered #1" }] } }""");
+        var (code, _, err) = Run(_dir, "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(0, code); // suppressed -> no gate breach
+        Assert.Contains("suppressed", err);
+    }
+
+    // An exception on a different file does NOT suppress: the gate still trips (exit 1), and the
+    // now-unused exception is reported on stderr so it does not rot.
+    [Fact]
+    public void NonMatchingExceptionStillGatesAndReportsUnused()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        WriteSrc(".dependably",
+            """{ "codemetrics": { "exceptions": [{ "rule": "cyclomatic", "path": "other.cs", "reason": "n/a" }] } }""");
+        var (code, _, err) = Run(_dir, "--fail-on", "cyclomatic=1");
+
+        Assert.Equal(1, code); // not suppressed
+        Assert.Contains("unused exception", err);
+    }
+
+    // The deprecated .dependably-check filename is still read, with a stderr deprecation warning.
+    [Fact]
+    public void DeprecatedConfigFilenameStillReadWithWarning()
+    {
+        WriteSrc("c.cs", "class C { int M(int x) { return x > 0 ? 1 : 2; } }"); // cyclomatic 2
+        WriteSrc(".dependably-check",
+            """{ "codemetrics": { "rules": { "cyclomatic": ["error", { "max": 1 }] } } }""");
+        var (code, _, err) = Run(_dir);
+
+        Assert.Equal(1, code); // the rules-map gate (max 1) trips on cyclomatic 2
+        Assert.Contains(".dependably-check is deprecated", err);
+    }
+
     // Convention: a malformed config is an operational error -> exit 2.
     [Fact]
     public void MalformedConfigReturns2()

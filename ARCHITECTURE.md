@@ -44,8 +44,8 @@ token is the path. `--format` is `human` (default, `OutputFormat.Human`) or `jso
 `--format` value falls back to `human`. `--no-semantic` skips the compilation (syntactic only,
 constant memory); `--max-degree` caps parallelism; `--no-dedup` disables byte-identical-file
 collapsing (on by default); `--exclude` adds skip globs; `--config` points at a
-`.dependably-check` file (else it is auto-discovered up to the repo root); `--help`/`--version`
-print and exit 0.
+`.dependably` file (`.dependably-check` is the deprecated alias filename; else it is auto-discovered
+up to the repo root); `--help`/`--version` print and exit 0.
 
 **`--fail-on` (the unified gate)** is repeatable `key=value` and makes the process exit 1 (the CI
 gate BLOCK signal) when any rule trips. Two forms parse through the same `CliArgs.TryParseFailOn`:
@@ -64,17 +64,34 @@ bad/missing config, or an unexpected exception caught by the top-level guard in 
 `CliArgs.Parse` returns a `CliParse` (`CliStatus` Ok/Help/Version/UsageError); `App.RunCore` maps
 each status and the gate/path/config outcomes to these codes.
 
-**Config (`CodeMetricsConfig`)**: the `.dependably-check` JSON is loaded in `Program.cs` *before*
-analysis. codemetrics reads the `common` then `codemetrics` sections for `failOn` (metric->threshold
-**plus the `severity` key**, e.g. `"failOn": { "severity": "high", "cyclomatic": 25 }`) and
-`exclude` (globs). The config `failOn.severity` mirrors the CLI `--fail-on severity=` (parsed
-through the shared `CliArgs.ParseFailOnSeverity`, surfaced as `CodeMetricsConfig.FailOnSeverity`).
-**CLI wins**: `--fail-on` overrides a config threshold for the same metric, a CLI `--fail-on
-severity=` overrides the config severity (`App.ApplyConfig`: `options.FailOnSeverity ??
-config.FailOnSeverity`); `--exclude` is additive. Load failures (missing explicit file, malformed
-JSON) print `config error:` and exit 2 (operational error). Keep `CodeMetricsConfig.FailOnMetrics`
-in sync with `CliArgs.FailOnMetrics` (the severity ladder is shared, not duplicated) and the gate
-metrics in `RepositoryAnalyzer`/`Diagnostics`.
+**Config (`CodeMetricsConfig`)**: the shared, suite-wide `.dependably` JSON (spec v1;
+`docs/dependably-config-spec.md` in the suite repo) is loaded in `App.ApplyConfig` *before*
+analysis, discovered by walking up from the target to the repo boundary (`--config` bypasses
+discovery). `.dependably-check` is the **deprecated alias filename** (still read, emits a
+`DEPRECATED_FILENAME` warning; `.dependably` wins when both are present -> `BOTH_FILES_PRESENT`).
+codemetrics reads the `common` then `codemetrics` sections (no ecosystem alias):
+
+- **`rules`** (metric -> `["error"|"warn"|"off", { "max"|"min": N }]`): the per-metric threshold
+  gate. Every metric uses `max` (fail-above) except `mi` (`min`, fail-below); `off` clears an
+  inherited gate. common is applied first, then codemetrics overrides per metric id.
+- **legacy `failOn.<metric>: N`** is a deprecated alias for the equivalent `rules` entry
+  (`DEPRECATED_KEY`; canonical `rules` wins for the same metric).
+- **`failOn.severity`** mirrors the CLI `--fail-on severity=` (shared `CliArgs.ParseFailOnSeverity`,
+  surfaced as `CodeMetricsConfig.FailOnSeverity`).
+- **`exclude`** (globs, unioned with the CLI `--exclude`).
+- **`exceptions`** (spec §6): grandfather specific metric violations. Applicable selectors are
+  `path`/`symbol`/`id` (**not** `package`); parsed strict in the own section, tolerant in `common`.
+  Parsed via `DependablyExceptions` (a reference-parity port), applied in the diagnosis pipeline by
+  `ExceptionApplier`.
+
+**CLI wins**: `--fail-on` overrides a config threshold/severity (`App.ApplyConfig`:
+`options.FailOnSeverity ?? config.FailOnSeverity`); `--exclude` is additive. Validation errors carry
+a stable `DependablyConfigException.Code` (`CONFIG_SHAPE`, `CONFIG_VERSION`, `INVALID_SEVERITY`,
+`INVALID_RULE_OPTIONS`, `INVALID_FAIL_ON`, `EXCEPTION_*`, `UNKNOWN_RULE`); an unknown key inside a
+read section warns (`UNKNOWN_KEY`), an unknown top-level section is ignored. All warnings/notices go
+to stderr (never gating). Load/validation failures print `config error:` and exit 2 (operational).
+Keep `CodeMetricsConfig.MetricRules` in sync with `CliArgs.FailOnMetrics` (the severity ladder is
+shared, not duplicated) and the gate metrics in `RepositoryAnalyzer`/`Diagnostics`.
 
 ## Pipeline
 

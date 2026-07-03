@@ -66,7 +66,8 @@ public class CodeMetricsConfigTests : IDisposable
         // former IgnoresUnknownFailOnSeverity test, whose silent-ignore expectation is intentionally
         // reversed by to match the CLI's `--fail-on severity=bogus` exit 2.
         var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "bogus" } } }""");
-        Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+        var ex = Assert.Throws<DependablyConfigException>(() => CodeMetricsConfig.Load(path, _dir));
+        Assert.Equal("INVALID_FAIL_ON", ex.Code);
     }
 
     [Fact]
@@ -75,8 +76,9 @@ public class CodeMetricsConfigTests : IDisposable
         // "medium" is a plausible misspelling: the ladder band is spelled "moderate", so "medium"
         // used to silently disable the severity gate. It is now a loud InvalidDataException.
         var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "severity": "medium" } } }""");
-        var ex = Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+        var ex = Assert.Throws<DependablyConfigException>(() => CodeMetricsConfig.Load(path, _dir));
         Assert.Contains("severity", ex.Message);
+        Assert.Equal("INVALID_FAIL_ON", ex.Code);
     }
 
     [Fact]
@@ -95,8 +97,9 @@ public class CodeMetricsConfigTests : IDisposable
         // A KNOWN metric key whose value is a JSON string ("25") instead of a number used to be
         // silently dropped, disabling the threshold. It is now a loud InvalidDataException.
         var path = Write(".dependably-check", """{ "codemetrics": { "failOn": { "cyclomatic": "25" } } }""");
-        var ex = Assert.Throws<InvalidDataException>(() => CodeMetricsConfig.Load(path, _dir));
+        var ex = Assert.Throws<DependablyConfigException>(() => CodeMetricsConfig.Load(path, _dir));
         Assert.Contains("cyclomatic", ex.Message);
+        Assert.Equal("INVALID_FAIL_ON", ex.Code);
     }
 
     [Fact]

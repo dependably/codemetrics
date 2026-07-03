@@ -65,10 +65,13 @@ public static class App
             options = ApplyConfig(options);
         }
         catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException
-                                       or IOException or UnauthorizedAccessException)
+                                       or IOException or UnauthorizedAccessException
+                                       or DependablyConfigException)
         {
             // IOException also stands in for DirectoryNotFoundException and other OS-level read
             // failures, and UnauthorizedAccessException for a permission-denied config file.
+            // DependablyConfigException carries the shared typed error codes (CONFIG_SHAPE,
+            // CONFIG_VERSION, INVALID_SEVERITY, EXCEPTION_*, …) — all operational config errors.
             Console.Error.WriteLine($"config error: {ex.Message}");
             return OperationalErrorExitCode; // bad/missing config is an operational error
         }
@@ -82,6 +85,10 @@ public static class App
         if (options.Format == OutputFormat.Json) sinks.Add(JsonResultStream.ToStdout());
 
         var (report, exitCode, gated) = RunAnalysis(options, sinks);
+
+        // Exception notices (suppressed count, unused, expired) are stderr-only and never gate (spec §6).
+        if (report.ExceptionNotices is { Count: > 0 } notices)
+            foreach (var notice in notices) Console.Error.WriteLine($"note: {notice}");
 
         if (options.Format == OutputFormat.Human)
             ConsoleReporter.Write(report, options.Top);
@@ -195,12 +202,22 @@ public static class App
             : Path.GetDirectoryName(Path.GetFullPath(options.Path)) ?? Directory.GetCurrentDirectory();
         var config = CodeMetricsConfig.Load(options.ConfigPath, startDir);
 
+        // Deprecation / unknown-key / rewrite notices go to stderr and never affect exit codes
+        // or JSON payloads (spec §2.7).
+        foreach (var w in config.Warnings) Console.Error.WriteLine($"warning: {w.Message}");
+
         var failOn = new Dictionary<string, double>(config.FailOn, StringComparer.OrdinalIgnoreCase);
         foreach (var kv in options.FailOn) failOn[kv.Key] = kv.Value; // CLI overrides per metric
         var exclude = config.Exclude.Concat(options.Exclude).Distinct(StringComparer.Ordinal).ToList();
         var failOnSeverity = options.FailOnSeverity ?? config.FailOnSeverity; // CLI severity wins over config
 
-        return options with { FailOn = failOn, Exclude = exclude, FailOnSeverity = failOnSeverity };
+        return options with
+        {
+            FailOn = failOn,
+            Exclude = exclude,
+            FailOnSeverity = failOnSeverity,
+            Exceptions = config.Exceptions,
+        };
     }
 
     private static Action<MethodMetric>? BuildSink(List<JsonResultStream> sinks, CliOptions options)

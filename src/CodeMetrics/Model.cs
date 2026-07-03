@@ -121,4 +121,8 @@ public sealed record AnalysisReport(
     OffenderTables Offenders,
     IReadOnlyList<TypeMetric> Types,
     IReadOnlyList<NamespaceMetric> Namespaces,
-    IReadOnlyList<Diagnosis> Diagnoses);
+    IReadOnlyList<Diagnosis> Diagnoses,
+    // Stderr-only notices from applying .dependably exceptions (suppressed-count, unused, expired).
+    // Not part of the JSON envelope (JsonResultStream serializes named fields only), so it never
+    // leaks into --format json output.
+    IReadOnlyList<string>? ExceptionNotices = null);
