@@ -17,7 +17,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>codemetrics</ToolCommandName>
     <PackageId>Dependably.CodeMetrics</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>MHiland &lt;michael@dependably.ca&gt;</Authors>
     <Company>Dependably</Company>
     <Description>Quantitative C# code metrics: cyclomatic and cognitive complexity, Halstead volume, maintainability index, coupling, cohesion (LCOM4) and Robert Martin namespace metrics, with interpreted diagnoses. Part of the Dependably suite.</Description>

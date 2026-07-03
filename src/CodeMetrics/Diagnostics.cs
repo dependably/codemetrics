@@ -220,7 +220,15 @@ public static class Diagnostics
         return null;
     }
 
-    /// <summary>Zero or more type-level conclusions (none for test code).</summary>
+    /// <summary>
+    /// Zero or more type-level conclusions (none for test code). Each rule is an independent
+    /// dimension (god-class / fragile-base / low-cohesion / hub), so it is delegated to its own
+    /// helper below - this keeps <see cref="ForType"/> itself a flat sequence of independent checks
+    /// (dogfooded: a single function combining all four inline pushed its own cyclomatic/cognitive
+    /// numbers into codemetrics's own "complex method" band). The god-class/low-cohesion booleans
+    /// gate the later hub/low-cohesion rules exactly as before - only how they are threaded (return
+    /// value instead of a local) changed, not the logic.
+    /// </summary>
     public static IEnumerable<Diagnosis> ForType(TypeMetric t)
     {
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
@@ -229,128 +237,151 @@ public static class Diagnostics
             ? $"{System.IO.Path.GetFileName(t.File)}:{t.StartLine}"
             : System.IO.Path.GetFileName(t.File);
 
-        // God class: depends on much *and* actually does a lot of work - and is EITHER internally
-        // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
-        //
-        // * FieldCount >= 1 - LCOM4 and coupling are meaningless for genuinely stateless code (they are
-        // high by construction), so a class with no INSTANCE state is never a god class regardless of
-        // its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
-        // params (RepositoryAnalyzer), so a stateless facade reports FieldCount 0. Without this guard,
-        // pure DI/startup facades tripped the rule in the wild: a DI-registration facade
-        // (FieldCount 0, coupling 68, LCOM4 6, WMC 29 - env-var/URL branching in wiring methods pushed
-        // WMC past the composition-root floor) and a startup facade (a static class whose only
-        // fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
-        // stateless classes: a controller carrying injected DI fields (instance dependency fields)
-        // has FieldCount >= 1 and is NOT excluded by it - if it
-        // also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
-        // identical guard the low-cohesion rule already carries.
-        // * InRepoCoupling >= 15 && MethodCount >= 8 - it depends on a lot and has enough surface to
-        // split.
-        //
-        // Arm 1 (incohesive) - the WMC>=20 floor distinguishes a real god class from a trivial
-        // composition root (a `*StartupExtensions` with WMC 9 across 9 methods) that would otherwise
-        // pass on high coupling + by-construction high LCOM4. Requires LCOM4 >= 3.
-        //
-        // Arm 2 (oversized) - a single shared field (logger/repo) can union every method into 1-2
-        // LCOM4 clusters, welding a genuinely huge multi-responsibility controller below the LCOM4>=3
-        // gate. A very large controller (WMC 180, the highest observed, with structurally identical
-        // sibling controllers at 150-169) escaped Arm 1 with LCOM4=2 while those siblings were all
-        // flagged. So a very high WMC (>= 150) stands in for incohesion: at
-        // that size the class is doing too much irrespective of field-sharing. The floor is set high
-        // enough to catch only those very large controllers and add no new FPs on
-        // mid-size controllers (which stay below the oversized-WMC floor at WMC ~82-95).
+        var godClass = GodClassDiagnosis(t, loc);
+        if (godClass is not null) yield return godClass;
+
+        var fragileBase = FragileBaseDiagnosis(t, loc);
+        if (fragileBase is not null) yield return fragileBase;
+
+        var lowCohesion = LowCohesionDiagnosis(t, loc, isGodClass: godClass is not null);
+        if (lowCohesion is not null) yield return lowCohesion;
+
+        var hub = HubDiagnosis(t, loc, isGodClass: godClass is not null, isLowCohesion: lowCohesion is not null);
+        if (hub is not null) yield return hub;
+    }
+
+    // God class: depends on much *and* actually does a lot of work - and is EITHER internally
+    // incohesive (LCOM4) OR simply enormous. Two structural preconditions gate both arms:
+    //
+    // * FieldCount >= 1 - LCOM4 and coupling are meaningless for genuinely stateless code (they are
+    // high by construction), so a class with no INSTANCE state is never a god class regardless of
+    // its numbers. FieldCount counts only instance, non-const/non-static fields plus primary-ctor
+    // params (RepositoryAnalyzer), so a stateless facade reports FieldCount 0. Without this guard,
+    // pure DI/startup facades tripped the rule in the wild: a DI-registration facade
+    // (FieldCount 0, coupling 68, LCOM4 6, WMC 29 - env-var/URL branching in wiring methods pushed
+    // WMC past the composition-root floor) and a startup facade (a static class whose only
+    // fields are `private const int`, now FieldCount 0). The guard excludes ONLY such genuinely
+    // stateless classes: a controller carrying injected DI fields (instance dependency fields)
+    // has FieldCount >= 1 and is NOT excluded by it - if it
+    // also depends on a lot and does a lot, it is still (acceptably) flagged. This mirrors the
+    // identical guard the low-cohesion rule already carries.
+    // * InRepoCoupling >= 15 && MethodCount >= 8 - it depends on a lot and has enough surface to
+    // split.
+    //
+    // Arm 1 (incohesive) - the WMC>=20 floor distinguishes a real god class from a trivial
+    // composition root (a `*StartupExtensions` with WMC 9 across 9 methods) that would otherwise
+    // pass on high coupling + by-construction high LCOM4. Requires LCOM4 >= 3.
+    //
+    // Arm 2 (oversized) - a single shared field (logger/repo) can union every method into 1-2
+    // LCOM4 clusters, welding a genuinely huge multi-responsibility controller below the LCOM4>=3
+    // gate. A very large controller (WMC 180, the highest observed, with structurally identical
+    // sibling controllers at 150-169) escaped Arm 1 with LCOM4=2 while those siblings were all
+    // flagged. So a very high WMC (>= 150) stands in for incohesion: at
+    // that size the class is doing too much irrespective of field-sharing. The floor is set high
+    // enough to catch only those very large controllers and add no new FPs on
+    // mid-size controllers (which stay below the oversized-WMC floor at WMC ~82-95).
+    private static Diagnosis? GodClassDiagnosis(TypeMetric t, string loc)
+    {
         var isGodClass = t.FieldCount >= 1 && t.InRepoCoupling >= 15 && t.MethodCount >= 8
             && ((t.Lcom4 >= 3 && t.WeightedMethods >= 20) || t.WeightedMethods >= 150);
-        if (isGodClass)
-        {
-            // HIGH requires the offender to be over threshold on *multiple* independent dimensions
-            // (size/WMC, coupling, cohesion) - or to be flatly oversized (WMC >= 150). A pure-coupling
-            // offender (high in-repo coupling but modest size and cohesion) is only MODERATE: coupling
-            // alone must not outrank a large, incohesive class. Before this, coupling >= 30 *by itself*
-            // raised HIGH, so a wide DI/wiring class outranked a 44-method / WMC-115 controller.
-            const int SizeHigh = 100, CouplingHigh = 30, CohesionHigh = 6, OversizedWmc = 150;
-            int highDimensions = (t.WeightedMethods >= SizeHigh ? 1 : 0)
-                               + (t.InRepoCoupling >= CouplingHigh ? 1 : 0)
-                               + (t.Lcom4 >= CohesionHigh ? 1 : 0);
-            var severity = t.WeightedMethods >= OversizedWmc || highDimensions >= 2
-                ? Severity.High : Severity.Medium;
-            yield return new Diagnosis("god-class", "God class", severity, t.Name, loc,
-                $"WMC {t.WeightedMethods}{Over(t.WeightedMethods, SizeHigh)}, " +
-                $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, CouplingHigh)}, " +
-                $"LCOM4 {t.Lcom4}{Over(t.Lcom4, CohesionHigh)}, {t.MethodCount} methods");
-        }
+        if (!isGodClass) return null;
 
-        // Fragile base class: complex and widely inherited - changes ripple to subclasses. This
-        // measures an ORTHOGONAL axis (inheritance fan-out) from god-class/low-cohesion (cohesion)
-        // and carries a distinct remediation, so it co-fires independently - a type can be both a
-        // god class and a fragile base and deserves both conclusions.
-        if (t.NumberOfChildren >= 3 && t.WeightedMethods >= 20)
-            yield return new Diagnosis("fragile-base", "Fragile base class",
-                t.NumberOfChildren >= 6 ? Severity.High : Severity.Medium,
-                t.Name, loc,
-                $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
+        // HIGH requires the offender to be over threshold on *multiple* independent dimensions
+        // (size/WMC, coupling, cohesion) - or to be flatly oversized (WMC >= 150). A pure-coupling
+        // offender (high in-repo coupling but modest size and cohesion) is only MODERATE: coupling
+        // alone must not outrank a large, incohesive class. Before this, coupling >= 30 *by itself*
+        // raised HIGH, so a wide DI/wiring class outranked a 44-method / WMC-115 controller.
+        const int SizeHigh = 100, CouplingHigh = 30, CohesionHigh = 6, OversizedWmc = 150;
+        int highDimensions = (t.WeightedMethods >= SizeHigh ? 1 : 0)
+                           + (t.InRepoCoupling >= CouplingHigh ? 1 : 0)
+                           + (t.Lcom4 >= CohesionHigh ? 1 : 0);
+        var severity = t.WeightedMethods >= OversizedWmc || highDimensions >= 2
+            ? Severity.High : Severity.Medium;
+        return new Diagnosis("god-class", "God class", severity, t.Name, loc,
+            $"WMC {t.WeightedMethods}{Over(t.WeightedMethods, SizeHigh)}, " +
+            $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, CouplingHigh)}, " +
+            $"LCOM4 {t.Lcom4}{Over(t.Lcom4, CohesionHigh)}, {t.MethodCount} methods");
+    }
 
-        // Low cohesion on its own (when not already flagged as a god class - both key off LCOM4, so
-        // low-cohesion stays suppressed behind god-class to avoid a redundant conclusion). LCOM4
-        // measures methods sharing instance fields, so it is only meaningful for a class that *has*
-        // state and does real work: a stateless static helper (FieldCount 0 - e.g. BlobKeys,
-        // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
-        // problem. Require instance state and a non-trivial WMC before calling it incohesive.
-        //
-        // Framework interface-adapter exemption: a type that *directly* implements many
-        // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable -
-        // it is mandated to expose one broad, interface-partitioned surface. For example, an ASP.NET Identity
-        // `UserStore` might implement 6 store interfaces
-        // (IUserPasswordStore + IUserEmailStore + IUserTwoFactorStore + IUserAuthenticatorKeyStore +
-        // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of its methods are
-        // interface-mandated one-liners operating on the `user` PARAMETER (`GetUserIdAsync(user) => user.Id`),
-        // not instance state, so each is its own LCOM4 component (LCOM4 24). `UserManager<TUser>` requires a
-        // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
-        // 4 - high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
-        // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
-        // firing. InterfaceCount counts DIRECTLY-declared interfaces plus a +1 correction for an error-type
-        // base under the reference-free compilation (RepositoryAnalyzer: sym.Interfaces + error-type
-        // sym.BaseType) - because Roslyn binds the first unresolved base-list entry as the base CLASS, the
-        // six-interface stores report InterfaceCount 6 (not 5) and a genuine 4-external-interface adapter
-        // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
-        // inflate it (a resolved base type is not an error type).
+    // Fragile base class: complex and widely inherited - changes ripple to subclasses. This
+    // measures an ORTHOGONAL axis (inheritance fan-out) from god-class/low-cohesion (cohesion)
+    // and carries a distinct remediation, so it co-fires independently - a type can be both a
+    // god class and a fragile base and deserves both conclusions.
+    private static Diagnosis? FragileBaseDiagnosis(TypeMetric t, string loc)
+    {
+        if (t.NumberOfChildren < 3 || t.WeightedMethods < 20) return null;
+        return new Diagnosis("fragile-base", "Fragile base class",
+            t.NumberOfChildren >= 6 ? Severity.High : Severity.Medium,
+            t.Name, loc,
+            $"{t.NumberOfChildren} subclasses, WMC {t.WeightedMethods}, DIT {t.DepthOfInheritance}");
+    }
+
+    // Low cohesion on its own (when not already flagged as a god class - both key off LCOM4, so
+    // low-cohesion stays suppressed behind god-class to avoid a redundant conclusion). LCOM4
+    // measures methods sharing instance fields, so it is only meaningful for a class that *has*
+    // state and does real work: a stateless static helper (FieldCount 0 - e.g. BlobKeys,
+    // PurlNormalizer) has an LCOM4 of ~method-count by construction, which is not a cohesion
+    // problem. Require instance state and a non-trivial WMC before calling it incohesive.
+    //
+    // Framework interface-adapter exemption: a type that *directly* implements many
+    // interfaces (>= 4) has a by-construction high LCOM4 and "consider splitting" is not actionable -
+    // it is mandated to expose one broad, interface-partitioned surface. For example, an ASP.NET Identity
+    // `UserStore` might implement 6 store interfaces
+    // (IUserPasswordStore + IUserEmailStore + IUserTwoFactorStore + IUserAuthenticatorKeyStore +
+    // IUserTwoFactorRecoveryCodeStore + IUserSecurityStampStore); ~20 of its methods are
+    // interface-mandated one-liners operating on the `user` PARAMETER (`GetUserIdAsync(user) => user.Id`),
+    // not instance state, so each is its own LCOM4 component (LCOM4 24). `UserManager<TUser>` requires a
+    // SINGLE store implementing these, so the split the diagnosis recommends is impossible. The floor is
+    // 4 - high enough to exempt these multi-contract adapters but to leave a genuinely incohesive class
+    // (e.g. `SchemaInitializer`: LCOM4 20 from dozens of independent migrations, few/no interfaces)
+    // firing. InterfaceCount counts DIRECTLY-declared interfaces plus a +1 correction for an error-type
+    // base under the reference-free compilation (RepositoryAnalyzer: sym.Interfaces + error-type
+    // sym.BaseType) - because Roslyn binds the first unresolved base-list entry as the base CLASS, the
+    // six-interface stores report InterfaceCount 6 (not 5) and a genuine 4-external-interface adapter
+    // reports 4 (not 3), so both are correctly exempted. A deep RESOLVED inheritance chain does not
+    // inflate it (a resolved base type is not an error type).
+    private static Diagnosis? LowCohesionDiagnosis(TypeMetric t, string loc, bool isGodClass)
+    {
         const int InterfaceAdapterFloor = 4;
         var isLowCohesion = !isGodClass && t.Lcom4 >= 8 && t.FieldCount >= 1 && t.WeightedMethods >= 20
             && t.InterfaceCount < InterfaceAdapterFloor;
-        if (isLowCohesion)
-            yield return new Diagnosis("low-cohesion", "Low cohesion",
-                Severity.Medium, t.Name, loc,
-                $"LCOM4 {t.Lcom4} - {t.Lcom4} unrelated method clusters; consider splitting");
+        if (!isLowCohesion) return null;
+        return new Diagnosis("low-cohesion", "Low cohesion",
+            Severity.Medium, t.Name, loc,
+            $"LCOM4 {t.Lcom4} - {t.Lcom4} unrelated method clusters; consider splitting");
+    }
 
-        // Hub / high fan-out: a type with a lot of in-repo fan-out (it depends on many other types) but
-        // that is itself SMALL - low weighted-method work. This is the DI/startup facade or composition
-        // root: a `ServiceRegistration` (coupling 68, WMC 29), a wiring facade, a `*StartupExtensions`.
-        // The god-class rule deliberately does NOT flag these (its FieldCount>=1 guard excludes the
-        // stateless ones, and its WMC/LCOM4 floors excuse the trivial composition roots), so before this
-        // rule they surfaced only implicitly in the coupling table. Naming them - at LOW/MEDIUM, never
-        // "god class" - tells the reader the wide fan-out is a recognised hub shape, not an unclassified
-        // smell.
-        //
-        // "Fan-out" here is efferent in-repo coupling (the same actionable number god-class keys off);
-        // codemetrics does not model a per-type afferent count. The discriminators:
-        //   * InRepoCoupling >= 20 (Medium band) - genuinely high fan-out, not an ordinary collaborator.
-        //   * WeightedMethods < 50 - it is SMALL: it wires rather than works. This is what separates a hub
-        //     from a mid-size/large controller (WMC 82-180), which does real work and is NOT relabeled a hub.
-        //   * Gated behind !isGodClass && !isLowCohesion so a genuine god class / incohesive type keeps its
-        //     stronger label and a type is never double-classified. LCOM4 is intentionally NOT gated: the
-        //     stateless facades this targets have a high LCOM4 by construction (every method its own
-        //     component - exactly why the god-class FieldCount guard exists), so requiring low cohesion here
-        //     would exclude the very shapes the rule is for.
-        // Severity is MEDIUM once the fan-out reaches the High coupling band (>= 40) and LOW otherwise - a
-        // hub is informational, not a defect.
+    // Hub / high fan-out: a type with a lot of in-repo fan-out (it depends on many other types) but
+    // that is itself SMALL - low weighted-method work. This is the DI/startup facade or composition
+    // root: a `ServiceRegistration` (coupling 68, WMC 29), a wiring facade, a `*StartupExtensions`.
+    // The god-class rule deliberately does NOT flag these (its FieldCount>=1 guard excludes the
+    // stateless ones, and its WMC/LCOM4 floors excuse the trivial composition roots), so before this
+    // rule they surfaced only implicitly in the coupling table. Naming them - at LOW/MEDIUM, never
+    // "god class" - tells the reader the wide fan-out is a recognised hub shape, not an unclassified
+    // smell.
+    //
+    // "Fan-out" here is efferent in-repo coupling (the same actionable number god-class keys off);
+    // codemetrics does not model a per-type afferent count. The discriminators:
+    //   * InRepoCoupling >= 20 (Medium band) - genuinely high fan-out, not an ordinary collaborator.
+    //   * WeightedMethods < 50 - it is SMALL: it wires rather than works. This is what separates a hub
+    //     from a mid-size/large controller (WMC 82-180), which does real work and is NOT relabeled a hub.
+    //   * Gated behind !isGodClass && !isLowCohesion so a genuine god class / incohesive type keeps its
+    //     stronger label and a type is never double-classified. LCOM4 is intentionally NOT gated: the
+    //     stateless facades this targets have a high LCOM4 by construction (every method its own
+    //     component - exactly why the god-class FieldCount guard exists), so requiring low cohesion here
+    //     would exclude the very shapes the rule is for.
+    // Severity is MEDIUM once the fan-out reaches the High coupling band (>= 40) and LOW otherwise - a
+    // hub is informational, not a defect.
+    private static Diagnosis? HubDiagnosis(TypeMetric t, string loc, bool isGodClass, bool isLowCohesion)
+    {
         const int HubCouplingFloor = 20, HubWmcCeiling = 50;
-        if (!isGodClass && !isLowCohesion
-            && t.InRepoCoupling >= HubCouplingFloor && t.WeightedMethods < HubWmcCeiling)
-            yield return new Diagnosis("hub", "Hub / high fan-out",
-                InRepoCoupling(t.InRepoCoupling) >= Severity.High ? Severity.Medium : Severity.Low,
-                t.Name, loc,
-                $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, HubCouplingFloor)}, " +
-                $"WMC {t.WeightedMethods}, LCOM4 {t.Lcom4} - wide fan-out but small; a facade/composition root, not a god class");
+        if (isGodClass || isLowCohesion
+            || t.InRepoCoupling < HubCouplingFloor || t.WeightedMethods >= HubWmcCeiling) return null;
+        return new Diagnosis("hub", "Hub / high fan-out",
+            InRepoCoupling(t.InRepoCoupling) >= Severity.High ? Severity.Medium : Severity.Low,
+            t.Name, loc,
+            $"in-repo coupling {t.InRepoCoupling}{Over(t.InRepoCoupling, HubCouplingFloor)}, " +
+            $"WMC {t.WeightedMethods}, LCOM4 {t.Lcom4} - wide fan-out but small; a facade/composition root, not a god class");
     }
 
     // Name suffixes that mark a type as a data holder rather than a behavior/logic type. An

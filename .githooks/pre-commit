@@ -1,0 +1,83 @@
+#!/bin/bash
+
+# Pre-commit hook for codemetrics (tracked; install by running
+# `git config core.hooksPath .githooks`).
+#
+# Hard gates (exit 1 on failure):
+#   1. dotnet format --verify-no-changes
+#   2. codemetrics dogfoods itself (the locally-built binary against src/)
+#   3. cross-dogfood with the sibling Dependably .NET tools (nucheck, cslint),
+#      if installed globally
+# Advisory only (never blocks the commit):
+#   4. dotnet test
+
+echo "Running pre-commit checks..."
+
+if ! command -v dotnet &> /dev/null; then
+  echo "Error: dotnet SDK is not installed."
+  exit 1
+fi
+
+# 1. Formatting — hard gate
+echo "Verifying formatting (dotnet format)..."
+dotnet format CodeMetrics.slnx --verify-no-changes
+if [ $? -ne 0 ]; then
+  echo "Formatting issues found. Run 'dotnet format CodeMetrics.slnx' before committing."
+  exit 1
+fi
+
+# 2. Dogfood codemetrics on itself — hard gate
+# Note: any accepted-by-design exception (e.g. a documented god-class) should be
+# excluded here via --exclude, or the offending path added to .dependably,
+# rather than relaxed by lowering the --fail-on bar for everything else.
+echo "Dogfooding codemetrics on its own src/ ..."
+dotnet run --project src/CodeMetrics -f net10.0 -- ./src --fail-on severity=high
+if [ $? -ne 0 ]; then
+  echo "codemetrics found a high-or-above severity finding in its own source."
+  echo "Run 'dotnet run --project src/CodeMetrics -f net10.0 -- ./src' for the full report."
+  exit 1
+fi
+
+# 3. Cross-dogfood the sibling Dependably .NET tools — hard gate (when installed)
+if command -v nucheck &> /dev/null; then
+  echo "Running nucheck against src/CodeMetrics/packages.lock.json ..."
+  nucheck src/CodeMetrics/packages.lock.json --source osv --fail-on severity=high
+  if [ $? -ne 0 ]; then
+    echo "nucheck found a high-or-above severity vulnerability or policy error."
+    exit 1
+  fi
+
+  if [ -f tests/CodeMetrics.Tests/packages.lock.json ]; then
+    echo "Running nucheck against tests/CodeMetrics.Tests/packages.lock.json ..."
+    nucheck tests/CodeMetrics.Tests/packages.lock.json --source osv --fail-on severity=high
+    if [ $? -ne 0 ]; then
+      echo "nucheck found a high-or-above severity vulnerability or policy error."
+      exit 1
+    fi
+  fi
+else
+  echo "Warning: nucheck is not installed globally (dotnet tool install --global Dependably.NuCheck) — skipping."
+fi
+
+if command -v cslint &> /dev/null; then
+  echo "Running cslint --sast against the repo ..."
+  cslint --sast --global --fail-on severity=high
+  if [ $? -ne 0 ]; then
+    echo "cslint found an error-level finding. Run 'cslint --sast --global' for the full report."
+    exit 1
+  fi
+else
+  echo "Warning: cslint is not installed globally (dotnet tool install --global Dependably.CSLint) — skipping."
+fi
+
+# 4. Test suite — advisory only (never blocks)
+echo "Running tests..."
+dotnet test CodeMetrics.slnx -c Release 2>/dev/null
+if [ $? -ne 0 ]; then
+  echo "Warning: some tests failed. Review the output above."
+  echo "Run 'dotnet test CodeMetrics.slnx' for the full suite."
+  # Don't exit 1 here — allow commit with warning
+fi
+
+echo "Pre-commit checks complete."
+exit 0
