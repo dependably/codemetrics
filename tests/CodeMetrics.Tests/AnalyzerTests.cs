@@ -715,6 +715,20 @@ public class AnalyzerTests
     }
 
     [Fact]
+    public void TypeDiagnosisCarriesFileLineLocation() // regression: type diagnoses now carry file:line
+    {
+        // Type-level diagnoses used to locate to the bare file name; the analyzer now records the type's
+        // declaration line so the row is jump-to-able like the method rows. Fails on old code (no :line).
+        var r = TestSupport.Analyze(new Dictionary<string, string>
+        {
+            ["h.cs"] = GodClassShape("TarballHandler", methods: 10, useStaticClass: false),
+        });
+        var god = r.Diagnoses.Single(d => d.Kind == "god-class" && d.Subject == "TarballHandler");
+        Assert.Matches(@"^h\.cs:\d+$", god.Location);
+        Assert.True(TypeNamed(r, "TarballHandler").StartLine > 0);
+    }
+
+    [Fact]
     public void LowCohesionExemptsManyInterfaceAdapterEndToEnd()
     {
         // Adapter directly implements 4 interfaces -> exempt despite LCOM4 well above the band.

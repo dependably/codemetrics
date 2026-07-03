@@ -103,6 +103,24 @@ public class DiagnosticsTests
     }
 
     [Fact]
+    public void GodClassHighRequiresMultipleDimensions() // regression: coupling alone must not reach HIGH
+    {
+        // Pure-coupling offender (a wide DI/wiring class): in-repo coupling over the HIGH bar but modest
+        // size and cohesion -> only MODERATE. On the OLD ranking (coupling >= 30 raised HIGH by itself)
+        // this outranked larger, incohesive classes; the fix requires multiple tripped dimensions.
+        var coupling = Diagnostics.ForType(Type(inRepo: 35, lcom: 3, methodCount: 10, wmc: 30, fieldCount: 2))
+            .First(d => d.Kind == "god-class");
+        Assert.Equal(Severity.Medium, coupling.Severity);
+
+        // Over two independent dimensions (size WMC + cohesion) -> HIGH, and the detail annotates the
+        // tripped thresholds so the reader sees WHY (WMC 115 (>=100)).
+        var multi = Diagnostics.ForType(Type(inRepo: 20, lcom: 6, methodCount: 20, wmc: 115, fieldCount: 3))
+            .First(d => d.Kind == "god-class");
+        Assert.Equal(Severity.High, multi.Severity);
+        Assert.Contains("WMC 115 (>=100)", multi.Detail);
+    }
+
+    [Fact]
     public void FragileBaseClassNeedsChildrenAndComplexity()
         => Assert.Contains(Diagnostics.ForType(Type(children: 4, wmc: 25)), d => d.Kind == "fragile-base");
 
