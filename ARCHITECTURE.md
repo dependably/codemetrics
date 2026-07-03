@@ -114,10 +114,13 @@ The pipeline is parallel and streaming, across six cooperating pieces:
    is also why `IsExcluded`/`IsTestContext` match the **repo-relative** path - a `/test/` or
    `/packages/` segment in an ancestor directory above the root no longer suppresses the whole repo.
 5. **`Diagnostics.cs`** - the interpretation layer. Pure functions: per-metric severity bands
-   (`Cyclomatic`/`Cognitive`/`Maintainability`/`Nesting`/`Lcom4`/`InRepoCoupling`) and a small
-   rules engine (`ForMethod`/`ForType`/`ForNamespace`) that combines metrics into **named**
-   `Diagnosis` records (god-class, fragile-base, complex-hotspot, deep-nesting,
-   long-parameter-list, complex-method, low-cohesion, architectural-rigidity, dispatch-table).
+   (`Cyclomatic`/`Cognitive`/`Maintainability`/`Nesting`/`Lcom4`/`InRepoCoupling`/`Depth`) and a
+   small rules engine (`ForMethod`/`ForType`/`ForNamespace`) that combines metrics into **named**
+   `Diagnosis` records (god-class, hub, fragile-base, complex-hotspot, deep-nesting,
+   long-parameter-list, complex-method, low-cohesion, architectural-rigidity, dispatch-table). `hub`
+   (Hub / high fan-out) is the lower-severity companion to `god-class`: a type with high in-repo
+   fan-out but small weighted-method work (a DI/startup facade or composition root), named so it is
+   not left implicit or mislabeled a god class.
    `IsTestContext` excludes test code from diagnoses (test classes legitimately have high LCOM4 /
    broad coupling) - raw metrics still include it. Thresholds live here; tune them here. The
    shared-schema mappers also live here: `SeverityLadder` (band ->
@@ -127,8 +130,12 @@ The pipeline is parallel and streaming, across six cooperating pieces:
 6. **`Reporters.cs`** - `ConsoleReporter` renders `AnalysisReport` for `--format human`: summary
    (with dedup/mode info from `Meta`), a severity-ranked `DIAGNOSES` section, then
    severity-annotated method tables and type/namespace tables. Per-finding severity banners use the
-   shared ladder vocabulary (`Diagnostics.Mark` -> `critical`/`high`/`moderate`/`low`). The method
-   tables come pre-sorted in `OffenderTables`; type/namespace tables are sorted here. Presentation
+   shared ladder vocabulary (`Diagnostics.Mark` -> `critical`/`high`/`moderate`/`low`), on the
+   type-metric tables (coupling / cohesion / depth-of-inheritance) as well as the method tables. A
+   worst-offenders table whose top (worst) row is still below its metric's flag threshold is
+   suppressed to a single `max <metric> <value> - <note>` line instead of a noisy all-clean list
+   (e.g. an all-`2` depth-of-inheritance table collapses to `max DIT 2 - no inheritance-depth
+   findings`). The method tables come pre-sorted in `OffenderTables`; type/namespace tables are sorted here. Presentation
    only; do not compute metrics or thresholds here.
 
 ## Two tiers, and the reference-free compilation (the central design choice)

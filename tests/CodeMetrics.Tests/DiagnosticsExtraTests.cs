@@ -47,6 +47,15 @@ public class DiagnosticsExtraTests
     [InlineData(40, Severity.High)]
     public void InRepoCouplingBands(int v, Severity expected) => Assert.Equal(expected, Diagnostics.InRepoCoupling(v));
 
+    // Depth-of-inheritance band: a shallow hierarchy (DIT <= 2) is None (so the DEPTH OF INHERITANCE table
+    // suppresses itself), rising to Low/Medium/High as the chain deepens.
+    [Theory]
+    [InlineData(2, Severity.None)]
+    [InlineData(3, Severity.Low)]
+    [InlineData(4, Severity.Medium)]
+    [InlineData(6, Severity.High)]
+    public void DepthBands(int v, Severity expected) => Assert.Equal(expected, Diagnostics.Depth(v));
+
     // Human banner uses the shared ladder vocabulary, padded to a fixed width for column alignment.
     [Theory]
     [InlineData(Severity.Critical, "critical")]
@@ -73,6 +82,7 @@ public class DiagnosticsExtraTests
     [InlineData("low-cohesion", "cohesion")]
     [InlineData("fragile-base", "architecture")]
     [InlineData("architectural-rigidity", "architecture")]
+    [InlineData("hub", "architecture")]
     public void CategoryGroupsKinds(string kind, string expected) => Assert.Equal(expected, Diagnostics.Category(kind));
 
     [Fact]

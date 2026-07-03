@@ -57,19 +57,25 @@ public static class ConsoleReporter
             "TYPES BY CLASS COUPLING  (in-repo / total)",
             result.Types.OrderByDescending(t => t.InRepoCoupling).ThenByDescending(t => t.ClassCoupling)
                 .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
-            t => ($"{t.InRepoCoupling}/{t.ClassCoupling}", t.Name, t.Namespace));
+            t => ($"{t.InRepoCoupling}/{t.ClassCoupling}", t.Name, t.Namespace),
+            t => Diagnostics.InRepoCoupling(t.InRepoCoupling),
+            "coupling", "no class-coupling findings");
 
         Table(
             "TYPES BY LACK OF COHESION (LCOM4)",
             result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4)
                 .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
-            t => (t.Lcom4.ToString(), t.Name, t.Namespace));
+            t => (t.Lcom4.ToString(), t.Name, t.Namespace),
+            t => Diagnostics.Lcom4(t.Lcom4),
+            "LCOM4", "no lack-of-cohesion findings");
 
         Table(
             "TYPES BY DEPTH OF INHERITANCE",
             result.Types.OrderByDescending(t => t.DepthOfInheritance)
                 .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
-            t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace));
+            t => (t.DepthOfInheritance.ToString(), t.Name, t.Namespace),
+            t => Diagnostics.Depth(t.DepthOfInheritance),
+            "DIT", "no inheritance-depth findings");
 
         NamespaceTable(result.Namespaces, top);
 
@@ -169,25 +175,41 @@ public static class ConsoleReporter
         Console.WriteLine();
     }
 
-    private static void Table<T>(string title, IEnumerable<T> rows, int top, Func<T, (string, string, string)> select)
+    private static void Table<T>(
+        string title, IEnumerable<T> rows, int top, Func<T, (string, string, string)> select,
+        Func<T, Severity> severity, string metricAbbrev, string emptyNote)
     {
-        // Materialize the full (untruncated) sequence so we can both cap it and report what was hidden.
-        var all = rows.Select(select).ToList();
-        var data = all.Take(top).ToList();
+        // Materialize the full (untruncated, worst-first) sequence so we can cap it, report what was
+        // hidden, and inspect the worst row for the empty-table suppression below.
+        var all = rows.ToList();
         Line('=');
         Console.WriteLine(title);
         Line('=');
-        if (data.Count == 0)
+        if (all.Count == 0)
         {
             Console.WriteLine("  none");
             Console.WriteLine();
             return;
         }
 
-        int w = data.Max(r => r.Item1.Length);
-        int nameW = data.Max(r => r.Item2.Length);
-        foreach (var (value, name, where) in data)
-            Console.WriteLine($"  {value.PadLeft(w)}  {name.PadRight(nameW)}  {where}");
+        // Worst-offender suppression: the rows are pre-sorted worst-first, so if even the top row is
+        // below the metric's flag threshold (severity None) the whole table is noise (e.g. a DIT top-10
+        // where every row ties at 2). Replace it with a single max line rather than a full table.
+        if (severity(all[0]) == Severity.None)
+        {
+            Console.WriteLine($"  max {metricAbbrev} {select(all[0]).Item1} — {emptyNote}");
+            Console.WriteLine();
+            return;
+        }
+
+        var data = all.Take(top).ToList();
+        int w = data.Max(r => select(r).Item1.Length);
+        int nameW = data.Max(r => select(r).Item2.Length);
+        foreach (var r in data)
+        {
+            var (value, name, where) = select(r);
+            Console.WriteLine($"  {Diagnostics.Mark(severity(r))} {value.PadLeft(w)}  {name.PadRight(nameW)}  {where}");
+        }
         TruncationFooter(data.Count, all.Count, top);
         Console.WriteLine();
     }
