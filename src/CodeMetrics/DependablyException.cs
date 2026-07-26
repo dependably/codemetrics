@@ -45,10 +45,10 @@ public sealed record DependablyException(
     DateOnly? Expires = null);
 
 /// <summary>
-/// Reference-parity port of npm-check's <c>src/exceptions.js</c> (and nucheck's
-/// <c>DependablyExceptions</c>): parse/validate exception entries and match findings. Kept
-/// behaviour-compatible with the shared conformance fixtures under
-/// <c>conformance/dependably/</c>.
+/// Parses, validates, and matches <c>.dependably</c> exception entries (spec §6). The behaviour is
+/// pinned by the shared conformance fixtures vendored under <c>tests/CodeMetrics.Tests/conformance/</c>
+/// from the Dependably spec repository, which every tool in the suite implements against — the fixtures
+/// are the contract, not any one sibling implementation.
 /// </summary>
 public static class DependablyExceptions
 {

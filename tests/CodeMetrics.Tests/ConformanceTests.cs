@@ -5,16 +5,18 @@ namespace CodeMetrics.Tests;
 
 /// <summary>
 /// Replays the shared cross-language <c>.dependably</c> conformance fixtures
-/// (conformance/dependably/cases/*.json, vendored from the spec repo) through the C# exception
-/// parser + matcher. This keeps codemetrics's port behaviour-identical to npm-check's reference
-/// implementation: same fixtures, same outcomes, across every tool in the suite. The
+/// (conformance/dependably/cases/*.json, vendored from the Dependably spec repository — see
+/// conformance/VENDOR.md for the pinned commit) through the C# exception parser + matcher. The
+/// corpus is the contract every tool in the suite is measured against, not any one tool's
+/// behaviour, so replaying it here is what keeps codemetrics from drifting: same fixtures, same
+/// outcomes, across every runtime. The
 /// exception-grammar cases are tool-agnostic; the codemetrics-flavoured config-loader cases
 /// (discovery / section-merge / rules) are covered by <see cref="CodeMetricsConfigTests"/>.
 /// </summary>
 public class ConformanceTests
 {
     private static readonly string[] SectionKeys =
-        ["common", "npm-check", "nucheck", "pycheck", "cslint", "codemetrics", "npm", "nuget", "python"];
+        ["common", "npm-check", "nucheck", "pycheck", "cslint", "codemetrics", "pdbcheck", "npm", "nuget", "python"];
 
     // Applicable finding selectors per tool, so a validation fixture reaches its intended error rather
     // than tripping a spurious EXCEPTION_BAD_SELECTOR on a selector another tool uses (spec §6.7).

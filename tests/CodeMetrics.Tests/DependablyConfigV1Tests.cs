@@ -101,11 +101,21 @@ public class DependablyConfigV1Tests : IDisposable
     // ---- unknown key ----
 
     [Fact]
-    public void UnknownKeyInReadSectionWarns()
+    public void UnknownKeyInOwnSectionWarns()
     {
         var path = Write(".dependably", """{ "codemetrics": { "bogusKey": 1, "rules": {} } }""");
         var cfg = CodeMetricsConfig.Load(path, _dir);
         Assert.True(HasWarning(cfg, "UNKNOWN_KEY"));
+    }
+
+    // common is shared with every sibling tool, so an unrecognised key there is routinely a key
+    // another tool reads. It is ignored, exactly as an unknown rule id in common already is.
+    [Fact]
+    public void UnknownKeyInCommonIsIgnored()
+    {
+        var path = Write(".dependably", """{ "common": { "allowedFrameworks": ["net8.0"] }, "codemetrics": { "rules": {} } }""");
+        var cfg = CodeMetricsConfig.Load(path, _dir);
+        Assert.False(HasWarning(cfg, "UNKNOWN_KEY"));
     }
 
     [Fact]

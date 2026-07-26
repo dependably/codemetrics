@@ -28,7 +28,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Shared cross-language .dependably conformance fixtures (vendored from the spec repo). -->
+    <!-- Shared cross-language .dependably conformance fixtures, vendored from the Dependably spec
+         repository; conformance/VENDOR.md records the pinned commit and is not copied to output. -->
     <None Include="conformance\**\*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="conformance" />
   </ItemGroup>
 
