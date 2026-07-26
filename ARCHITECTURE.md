@@ -111,7 +111,10 @@ The pipeline is parallel and streaming, across six cooperating pieces:
    and the `findings` (= the interpreted diagnoses, mapped to the Finding shape - `severity` on the
    ladder, `ruleId`=Kind, `category` via `Diagnostics.Category`, `message`=Title+Detail,
    `location`, `remediation`, plus a constant `suppressed`/`suppressedBy` pair - exceptions apply to
-   metric threshold violations, which are gate inputs rather than emitted findings) are written on
+   metric threshold violations, which are gate inputs rather than emitted findings, so the
+   suppressible unit and the reported unit are different objects and `suppressed` is always `false`;
+   this is a recorded divergence from §6 of the shared schema, in the §8 divergence table of
+   `docs/finding-schema.md` in the spec repository) are written on
    `Finish(report, exitCode)`. `findings` is **complete**
    (never top-N truncated). The full raw metric tables + the run `Meta` stay under `extra`
    (`extra.metrics.{Methods,Types,Namespaces,Summary}` + `extra.Meta`). The exit code is resolved
