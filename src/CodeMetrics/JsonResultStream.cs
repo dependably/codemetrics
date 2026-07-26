@@ -11,7 +11,7 @@ namespace CodeMetrics;
 /// { tool, toolVersion, schemaVersion, target,
 /// extra: { metrics: { Methods[], Types[], Namespaces[], Summary }, Meta },
 /// summary: { scanned, findings, bySeverity, exitCode },
-/// findings: [... ] }
+/// findings: [ { severity, ruleId, category, message, location, remediation, suppressed, suppressedBy } ] }
 /// </code>
 /// Per-method metric records are streamed into <c>extra.metrics.Methods</c> as the analyzer produces
 /// them (the full method list is never materialized); the bounded sections, the summary, and the
@@ -187,6 +187,13 @@ internal sealed class JsonResultStream : IDisposable
         var remediation = Diagnostics.Remediation(d.Kind);
         if (remediation is null) _writer.WriteNull("remediation");
         else _writer.WriteString("remediation", remediation);
+
+        // Every finding carries the suppression pair so a consumer can read it without branching on
+        // whether the key exists. codemetrics applies .dependably exceptions to per-metric threshold
+        // violations, which are gate inputs rather than emitted findings, so no interpreted diagnosis
+        // is suppressible today and the pair is constant.
+        _writer.WriteBoolean("suppressed", false);
+        _writer.WriteNull("suppressedBy");
         _writer.WriteEndObject();
     }
 

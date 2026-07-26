@@ -20,6 +20,17 @@ All notable changes to codemetrics are documented here. The format follows
     (`DEPRECATED_FILENAME`, `BOTH_FILES_PRESENT`, `DEPRECATED_KEY`, `UNKNOWN_KEY`).
   - Cross-language conformance fixtures replayed by `ConformanceTests`.
 
+### Changed
+
+- The conformance corpus is vendored from the Dependably spec repository rather than carried over
+  from a peer tool. `tests/CodeMetrics.Tests/conformance/VENDOR.md` records the commit it was taken
+  from, so the contract version codemetrics is tested against is readable rather than inferred.
+- An unknown key in the `common` section is ignored instead of warning `UNKNOWN_KEY`. `common` is
+  shared with every tool in the suite, so a key codemetrics does not read is routinely a key another
+  tool does. An unknown key in the `codemetrics` section still warns.
+- Every JSON finding carries `suppressed` and `suppressedBy`, so a consumer reads the suppression
+  state without branching on whether the keys exist.
+
 ### Deprecated
 
 - The `.dependably-check` filename is now a **deprecated alias** for `.dependably` (still read for

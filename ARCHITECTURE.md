@@ -65,7 +65,8 @@ bad/missing config, or an unexpected exception caught by the top-level guard in 
 each status and the gate/path/config outcomes to these codes.
 
 **Config (`CodeMetricsConfig`)**: the shared, suite-wide `.dependably` JSON (spec v1;
-`docs/dependably-config-spec.md` in the suite repo) is loaded in `App.ApplyConfig` *before*
+`docs/dependably-config-spec.md` in the [Dependably spec
+repository](https://gitlab.northwardlabs.ca/moonlitlabs/dependably-spec)) is loaded in `App.ApplyConfig` *before*
 analysis, discovered by walking up from the target to the repo boundary (`--config` bypasses
 discovery). `.dependably-check` is the **deprecated alias filename** (still read, emits a
 `DEPRECATED_FILENAME` warning; `.dependably` wins when both are present -> `BOTH_FILES_PRESENT`).
@@ -87,8 +88,10 @@ codemetrics reads the `common` then `codemetrics` sections (no ecosystem alias):
 **CLI wins**: `--fail-on` overrides a config threshold/severity (`App.ApplyConfig`:
 `options.FailOnSeverity ?? config.FailOnSeverity`); `--exclude` is additive. Validation errors carry
 a stable `DependablyConfigException.Code` (`CONFIG_SHAPE`, `CONFIG_VERSION`, `INVALID_SEVERITY`,
-`INVALID_RULE_OPTIONS`, `INVALID_FAIL_ON`, `EXCEPTION_*`, `UNKNOWN_RULE`); an unknown key inside a
-read section warns (`UNKNOWN_KEY`), an unknown top-level section is ignored. All warnings/notices go
+`INVALID_RULE_OPTIONS`, `INVALID_FAIL_ON`, `EXCEPTION_*`, `UNKNOWN_RULE`); an unknown key inside the
+`codemetrics` section warns (`UNKNOWN_KEY`), while one inside `common` is ignored because it may
+belong to a sibling tool, as an unknown rule id in `common` already is. An unknown top-level section
+is ignored. All warnings/notices go
 to stderr (never gating). Load/validation failures print `config error:` and exit 2 (operational).
 Keep `CodeMetricsConfig.MetricRules` in sync with `CliArgs.FailOnMetrics` (the severity ladder is
 shared, not duplicated) and the gate metrics in `RepositoryAnalyzer`/`Diagnostics`.
@@ -107,7 +110,9 @@ The pipeline is parallel and streaming, across six cooperating pieces:
    callback into `extra.metrics.Methods` as it is produced; the bounded sections, the `summary`,
    and the `findings` (= the interpreted diagnoses, mapped to the Finding shape - `severity` on the
    ladder, `ruleId`=Kind, `category` via `Diagnostics.Category`, `message`=Title+Detail,
-   `location`, `remediation`) are written on `Finish(report, exitCode)`. `findings` is **complete**
+   `location`, `remediation`, plus a constant `suppressed`/`suppressedBy` pair - exceptions apply to
+   metric threshold violations, which are gate inputs rather than emitted findings) are written on
+   `Finish(report, exitCode)`. `findings` is **complete**
    (never top-N truncated). The full raw metric tables + the run `Meta` stay under `extra`
    (`extra.metrics.{Methods,Types,Namespaces,Summary}` + `extra.Meta`). The exit code is resolved
    **before** `Finish` so `summary.exitCode` is the real process code. JSON goes to stdout only

@@ -27,7 +27,8 @@ public sealed record DependablyWarning(string Code, string Message);
 /// (canonical <c>rules</c> wins; a DEPRECATED_KEY warning is emitted). <c>failOn.severity</c>
 /// gates on interpreted-diagnosis severity (the ladder the CLI <c>--fail-on severity=</c> accepts).
 /// CLI options merge over the file. Unknown top-level sections are ignored; an unknown key inside
-/// a read section warns. See docs/dependably-config-spec.md.
+/// the <c>codemetrics</c> section warns, while one inside <c>common</c> is ignored because it may
+/// belong to a sibling tool. See docs/dependably-config-spec.md in the Dependably spec repository.
 /// </summary>
 public sealed class CodeMetricsConfig
 {
@@ -176,7 +177,6 @@ public sealed class CodeMetricsConfig
 
             ValidateVersion(root, path);
 
-            WarnUnknownKeys(root, "common", warnings);
             WarnUnknownKeys(root, SectionKey, warnings);
 
             var failOn = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
@@ -379,6 +379,12 @@ public sealed class CodeMetricsConfig
         return severity;
     }
 
+    /// <summary>
+    /// Warns about keys the tool does not recognise in its own section (spec §8). Only the own section
+    /// is checked: <c>common</c> is shared with every sibling tool in the suite, so a key that is unknown
+    /// here is routinely a key another tool reads, and warning on it would train users to ignore the
+    /// warning. This mirrors the same tolerance <c>common</c> already gets for unknown rule ids.
+    /// </summary>
     private static void WarnUnknownKeys(JsonElement root, string section, List<DependablyWarning> warnings)
     {
         if (!TryGetObject(root, section, out var el)) return;
