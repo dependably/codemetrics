@@ -122,16 +122,7 @@ internal static class ConformanceCorpus
     /// outlive the bug it records.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> KnownDivergences =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["validation-unknown-rule-own-section-errors"] =
-                "Spec §8 requires an unknown rule id in the tool's own section to be UNKNOWN_RULE. " +
-                "CodeMetricsConfig.ReadRuleMetrics skips any id outside the six metric rules " +
-                "(`if (!MetricRules.Contains(rule.Name)) continue;`) and nothing else validates the " +
-                "`rules` map, so `codemetrics.rules` silently swallows a typo'd or foreign rule id and " +
-                "the load succeeds. UNKNOWN_RULE is only raised for an exception `rule`. The existing " +
-                "DependablyConfigV1Tests.NonMetricRuleIdIgnoredForThresholds pins the wrong behaviour.",
-        };
+        new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>
     /// Axes a case may declare that codemetrics' resolved config cannot project, with the reason. The

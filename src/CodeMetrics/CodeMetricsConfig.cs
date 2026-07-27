@@ -28,7 +28,9 @@ public sealed record DependablyWarning(string Code, string Message);
 /// gates on interpreted-diagnosis severity (the ladder the CLI <c>--fail-on severity=</c> accepts).
 /// CLI options merge over the file. Unknown top-level sections are ignored; an unknown key inside
 /// the <c>codemetrics</c> section warns, while one inside <c>common</c> is ignored because it may
-/// belong to a sibling tool. See docs/dependably-config-spec.md in the Dependably spec repository.
+/// belong to a sibling tool. A rule id in <c>codemetrics.rules</c> outside the six metric ids is
+/// rejected as UNKNOWN_RULE; the same id in <c>common.rules</c> is tolerated for the same reason.
+/// See docs/dependably-config-spec.md in the Dependably spec repository.
 /// </summary>
 public sealed class CodeMetricsConfig
 {
@@ -244,8 +246,11 @@ public sealed class CodeMetricsConfig
     /// <summary>
     /// Reads a section's <c>rules</c> map into (metric -> threshold-or-null). A value of null means the
     /// rule is present but <c>off</c> (clears the gate). Only the six metric rule ids are threshold-
-    /// bearing; a non-metric rule id in the map is left to exception/own-section validation elsewhere and
-    /// ignored here.
+    /// bearing. In the tool's own section a rule id outside that set is unknown and rejected as
+    /// <c>UNKNOWN_RULE</c> (spec §8) — codemetrics has no "known but non-metric" rule id at all, so
+    /// anything else in <c>codemetrics.rules</c> is by definition a typo or a foreign id. The same id in
+    /// <c>common</c> is silently ignored: <c>common</c> is shared with every sibling tool, so an id
+    /// codemetrics doesn't recognise there is more likely a sibling tool's than a typo.
     /// </summary>
     private static Dictionary<string, double?> ReadRuleMetrics(JsonElement root, string section)
     {
@@ -254,7 +259,18 @@ public sealed class CodeMetricsConfig
 
         foreach (var rule in rules.EnumerateObject())
         {
-            if (!MetricRules.Contains(rule.Name)) continue;
+            if (!MetricRules.Contains(rule.Name))
+            {
+                if (section == SectionKey)
+                {
+                    throw new DependablyConfigException(
+                        $"Unknown rule \"{rule.Name}\" in rules (known rules: {string.Join(", ", DependablyExceptions.KnownRules)})",
+                        "UNKNOWN_RULE");
+                }
+
+                continue;
+            }
+
             result[rule.Name.ToLowerInvariant()] = ReadRuleThreshold(rule.Name, rule.Value);
         }
 

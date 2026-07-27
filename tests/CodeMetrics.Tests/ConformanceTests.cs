@@ -67,7 +67,7 @@ public sealed class ConformanceTests : IDisposable
         WithFallback(ConformanceCorpus.Waived.Select(w => new object[] { w.Key }));
 
     public static IEnumerable<object[]> CapabilitySkippedCases() =>
-        WithFallback(ConformanceCorpus.CapabilitySkips.Select(s => new object[] { s.Case.Name, s.Capability }));
+        WithFallback(ConformanceCorpus.CapabilitySkips.Select(s => new object[] { s.Case.Name, s.Capability }), arity: 2);
 
     public void Dispose()
     {
@@ -290,14 +290,15 @@ public sealed class ConformanceTests : IDisposable
         Assert.True(found.Count == 0, $"{found.Count} case(s) {what}: {string.Join(", ", found)}");
     }
 
-    private static IEnumerable<object[]> WithFallback(IEnumerable<object[]> rows)
+    private static IEnumerable<object[]> WithFallback(IEnumerable<object[]> rows, int arity = 1)
     {
         var materialised = rows.ToList();
         if (materialised.Count > 0) return materialised;
 
         // xUnit treats an empty [MemberData] set as an error, and a registry reaching zero entries is
-        // the goal, not a failure. Emit one inert row so the suite stays green when that happens.
-        return [[NoCases, NoCases]];
+        // the goal, not a failure. Emit one inert row so the suite stays green when that happens — sized
+        // to the consuming theory's parameter count, or xUnit rejects the row itself.
+        return [Enumerable.Repeat(NoCases, arity).ToArray()];
     }
 
     /// <summary>Every string in a bound case's replayed subtrees that still looks like a placeholder.</summary>
