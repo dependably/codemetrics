@@ -61,10 +61,14 @@ public class CliArgsTests
 
     // The unified gate: --fail-on severity=<level> sets the diagnosis-severity threshold, mapping the
     // canonical ladder (P2a) back to the internal band. It composes with the metric form (same flag).
+    // Spec §4.2 also requires the aliases error -> high and warning/warn -> moderate.
     [Theory]
     [InlineData("critical", Severity.Critical)]
     [InlineData("high", Severity.High)]
+    [InlineData("error", Severity.High)]
     [InlineData("moderate", Severity.Medium)]
+    [InlineData("warning", Severity.Medium)]
+    [InlineData("warn", Severity.Medium)]
     [InlineData("low", Severity.Low)]
     [InlineData("info", Severity.None)]
     public void FailOnParsesSeverityLevels(string level, Severity expected)
@@ -114,7 +118,6 @@ public class CliArgsTests
     [InlineData("cyclomatic=abc")] // non-numeric
     [InlineData("severity=bogus")] // unknown severity level
     [InlineData("severity=")]      // empty level
-    [InlineData("severity=warning")] // not on the canonical ladder
     [InlineData("cyclomatic=NaN")]   // NaN gate can never trip -> usage error
     [InlineData("cyclomatic=Infinity")] // Infinity is non-finite -> usage error
     public void FailOnRejectsBadSpecs(string spec)

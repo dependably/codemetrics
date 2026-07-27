@@ -187,14 +187,18 @@ public static class CliArgs
     /// <summary>
     /// The canonical Dependably severity ladder (P2a) accepted by <c>--fail-on severity=&lt;level&gt;</c>,
     /// mapped back to the internal <see cref="Severity"/> band. <c>info</c> is the floor (trips on any
-    /// diagnosis, since diagnoses always carry at least Low).
+    /// diagnosis, since diagnoses always carry at least Low). Spec §4.2 also requires the aliases
+    /// <c>error</c> (→ high) and <c>warning</c>/<c>warn</c> (→ moderate) to be accepted.
     /// </summary>
     private static readonly Dictionary<string, Severity> FailOnSeverityLevels =
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["critical"] = Severity.Critical,
             ["high"] = Severity.High,
+            ["error"] = Severity.High,
             ["moderate"] = Severity.Medium,
+            ["warning"] = Severity.Medium,
+            ["warn"] = Severity.Medium,
             ["low"] = Severity.Low,
             ["info"] = Severity.None,
         };
