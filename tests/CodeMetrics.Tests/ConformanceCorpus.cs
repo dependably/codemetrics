@@ -131,12 +131,6 @@ internal static class ConformanceCorpus
                 "`rules` map, so `codemetrics.rules` silently swallows a typo'd or foreign rule id and " +
                 "the load succeeds. UNKNOWN_RULE is only raised for an exception `rule`. The existing " +
                 "DependablyConfigV1Tests.NonMetricRuleIdIgnoredForThresholds pins the wrong behaviour.",
-            ["merge-scalar-failon-override"] =
-                "Spec §4.2 requires every tool to accept `error` and `warning`/`warn` as aliases on the " +
-                "failOn severity ladder. CliArgs.FailOnSeverityLevels maps only " +
-                "critical/high/moderate/low/info, so `failOn: { \"severity\": \"warning\" }` — legal in " +
-                "every sibling tool's config and used by cslint's own §7.1 `strict: true` rewrite — is " +
-                "rejected as INVALID_FAIL_ON and the whole file fails to load.",
         };
 
     /// <summary>

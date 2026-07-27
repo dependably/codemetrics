@@ -29,14 +29,20 @@ All notable changes to codemetrics are documented here. The format follows
   it, and replays the corpus's vocabulary-bound cases by binding their placeholders to codemetrics'
   own section key and rule ids (spec §12). Every vendored case is now accounted for by name —
   replayed, waived as another tool's vocabulary, skipped for a capability codemetrics lacks, or
-  recorded as a divergence — and two divergences are recorded: an unknown rule id in the
-  `codemetrics` section's `rules` map is silently ignored instead of raising `UNKNOWN_RULE`, and
-  `failOn.severity` rejects the spec's `error`/`warning`/`warn` aliases.
+  recorded as a divergence — and one divergence is recorded: an unknown rule id in the
+  `codemetrics` section's `rules` map is silently ignored instead of raising `UNKNOWN_RULE`.
 - An unknown key in the `common` section is ignored instead of warning `UNKNOWN_KEY`. `common` is
   shared with every tool in the suite, so a key codemetrics does not read is routinely a key another
   tool does. An unknown key in the `codemetrics` section still warns.
 - Every JSON finding carries `suppressed` and `suppressedBy`, so a consumer reads the suppression
   state without branching on whether the keys exist.
+
+### Fixed
+
+- `--fail-on severity=` and `.dependably` `failOn.severity` now accept the aliases `error` (→
+  `high`) and `warning`/`warn` (→ `moderate`) required by spec §4.2. `error`/`warning`/`warn` were
+  previously rejected as `INVALID_FAIL_ON`, breaking any config produced by cslint's own §7.1
+  `strict: true` rewrite.
 
 ### Deprecated
 
