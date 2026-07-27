@@ -25,6 +25,13 @@ All notable changes to codemetrics are documented here. The format follows
 - The conformance corpus is vendored from the Dependably spec repository rather than carried over
   from a peer tool. `tests/CodeMetrics.Tests/conformance/VENDOR.md` records the commit it was taken
   from, so the contract version codemetrics is tested against is readable rather than inferred.
+- The conformance suite drives `CodeMetricsConfig.Load` instead of the exception primitives beneath
+  it, and replays the corpus's vocabulary-bound cases by binding their placeholders to codemetrics'
+  own section key and rule ids (spec §12). Every vendored case is now accounted for by name —
+  replayed, waived as another tool's vocabulary, skipped for a capability codemetrics lacks, or
+  recorded as a divergence — and two divergences are recorded: an unknown rule id in the
+  `codemetrics` section's `rules` map is silently ignored instead of raising `UNKNOWN_RULE`, and
+  `failOn.severity` rejects the spec's `error`/`warning`/`warn` aliases.
 - An unknown key in the `common` section is ignored instead of warning `UNKNOWN_KEY`. `common` is
   shared with every tool in the suite, so a key codemetrics does not read is routinely a key another
   tool does. An unknown key in the `codemetrics` section still warns.
