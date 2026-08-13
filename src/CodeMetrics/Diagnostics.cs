@@ -360,7 +360,7 @@ public static class Diagnostics
     // "god class" - tells the reader the wide fan-out is a recognised hub shape, not an unclassified
     // smell.
     //
-    // "Fan-out" here is efferent in-repo coupling (the same actionable number god-class keys off);
+    // "Fan-out" here is efferent in-repo coupling - the same actionable number god-class keys off.
     // codemetrics does not model a per-type afferent count. The discriminators:
     //   * InRepoCoupling >= 20 (Medium band) - genuinely high fan-out, not an ordinary collaborator.
     //   * WeightedMethods < 50 - it is SMALL: it wires rather than works. This is what separates a hub
