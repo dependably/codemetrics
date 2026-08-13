@@ -17,7 +17,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>codemetrics</ToolCommandName>
     <PackageId>Dependably.CodeMetrics</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>MHiland &lt;michael@dependably.ca&gt;</Authors>
     <Company>Dependably</Company>
     <Description>Quantitative C# code metrics: cyclomatic and cognitive complexity, Halstead volume, maintainability index, coupling, cohesion (LCOM4) and Robert Martin namespace metrics, with interpreted diagnoses. Part of the Dependably suite.</Description>
@@ -27,6 +27,26 @@
     <RepositoryUrl>https://github.com/dependably/codemetrics.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/dependably/codemetrics</PackageProjectUrl>
+
+    <!-- Also emit a .snupkg so the symbols can be pushed to a symbol server independently of the
+         tool package. Note this does NOT strip the .pdb from the .nupkg: a DotnetTool package is
+         built by globbing the publish directory, so its symbols are ordinary content, and NuGet
+         builds the .snupkg from that same file list - removing them yields an empty symbols
+         package (NU5017) rather than a slimmer tool. The ~200KB of duplication is under 2% of a
+         10MB package and buys installed-tool stack traces, so it is accepted deliberately.
+
+         Sources are embedded in the PDB rather than SourceLink'd to a host: this repo has two
+         remotes with different paths - development on a private GitLab, the public mirror at
+         github.com/dependably/codemetrics - so no correct URL is derivable from the origin that
+         SourceLink sees at pack time (it warns and emits an empty source link). Embedding makes
+         the symbols self-contained: a stack trace resolves to source with no symbol server, no
+         network, and no local checkout. -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedAllSources>true</EmbedAllSources>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
   <ItemGroup>

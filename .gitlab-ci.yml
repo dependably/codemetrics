@@ -10,7 +10,7 @@
 #
 #   test            build + xUnit tests (tests/CodeMetrics.Tests), format (advisory),
 #                   secret + SAST + Sonar scans
-#   pack            `dotnet pack` the .nupkg tool, kept as a job artifact
+#   pack            `dotnet pack` the .nupkg tool + its .snupkg symbols, kept as job artifacts
 #   sbom            CycloneDX SBOM (every pipeline), kept as an artifact
 #   sbom-publish    upload the SBOM to Dependency-Track (default branch, if configured)
 #   publish         manual gate -> private NuGet feed (on a v* tag)
@@ -157,6 +157,7 @@ pack:
   artifacts:
     paths:
       - artifacts/*.nupkg
+      - artifacts/*.snupkg
     expire_in: 1 week
 
 sbom:
@@ -234,7 +235,11 @@ publish:
     - PKG=$(ls artifacts/*.nupkg)
     - FEED="${REGISTRY_URL%/}/nuget/v3/index.json"
     - echo "Publishing $PKG to $FEED"
-    - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_PUBLISH_KEY" --skip-duplicate
+    # --no-symbols is deliberate. `dotnet nuget push` otherwise also pushes the sibling .snupkg
+    # automatically, and the GitLab NuGet registry does not accept symbol packages — that push
+    # would fail the release on a feed that was never the symbols' destination. The .snupkg is
+    # retained as a `pack` artifact and belongs on a symbol server (nuget.org / SymbolSource).
+    - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_PUBLISH_KEY" --skip-duplicate --no-symbols
 
 mirror-to-github:
   stage: mirror

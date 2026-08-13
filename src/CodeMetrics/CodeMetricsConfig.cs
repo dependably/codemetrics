@@ -200,13 +200,11 @@ public sealed class CodeMetricsConfig
 
     private static void ValidateVersion(JsonElement root, string path)
     {
-        if (root.TryGetProperty("version", out var v))
+        if (root.TryGetProperty("version", out var v)
+            && (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var version) || version > SupportedVersion))
         {
-            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var version) || version > SupportedVersion)
-            {
-                throw new DependablyConfigException(
-                    $"Unsupported .dependably version in {path} (this build supports up to {SupportedVersion})", "CONFIG_VERSION");
-            }
+            throw new DependablyConfigException(
+                $"Unsupported .dependably version in {path} (this build supports up to {SupportedVersion})", "CONFIG_VERSION");
         }
     }
 
@@ -278,43 +276,45 @@ public sealed class CodeMetricsConfig
     }
 
     /// <summary>
+    /// Unpacks a rule entry into its two shapes (spec §8): a bare severity string, or a
+    /// <c>[severity, options]</c> array whose optional second element is the options object. Validates
+    /// only the entry's shape — whether the severity <em>word</em> is legal, and what the options mean,
+    /// is <see cref="ReadRuleThreshold"/>'s job.
+    /// </summary>
+    private static (string? Severity, JsonElement? Options) ReadRuleEntry(string metric, JsonElement entry)
+    {
+        if (entry.ValueKind == JsonValueKind.String) return (entry.GetString(), null);
+
+        if (entry.ValueKind != JsonValueKind.Array)
+        {
+            throw new DependablyConfigException(
+                $"rule \"{metric}\" must be a severity string or [severity, options]", "INVALID_SEVERITY");
+        }
+
+        var items = entry.EnumerateArray().ToList();
+        if (items.Count == 0 || items[0].ValueKind != JsonValueKind.String)
+        {
+            throw new DependablyConfigException($"rule \"{metric}\" has an invalid severity", "INVALID_SEVERITY");
+        }
+
+        if (items.Count == 1) return (items[0].GetString(), null);
+
+        if (items[1].ValueKind != JsonValueKind.Object)
+        {
+            throw new DependablyConfigException($"rule \"{metric}\" options must be an object", "INVALID_RULE_OPTIONS");
+        }
+
+        return (items[0].GetString(), items[1]);
+    }
+
+    /// <summary>
     /// Parses a single metric rule entry: a severity string (<c>error</c>/<c>warn</c>/<c>off</c>) or a
     /// two-element <c>[severity, options]</c> array. Returns the threshold from <c>options.max</c>
     /// (or <c>options.min</c> for <c>mi</c>), or null when the severity is <c>off</c>.
     /// </summary>
     private static double? ReadRuleThreshold(string metric, JsonElement entry)
     {
-        string? severity;
-        JsonElement? options = null;
-
-        if (entry.ValueKind == JsonValueKind.String)
-        {
-            severity = entry.GetString();
-        }
-        else if (entry.ValueKind == JsonValueKind.Array)
-        {
-            var items = entry.EnumerateArray().ToList();
-            if (items.Count == 0 || items[0].ValueKind != JsonValueKind.String)
-            {
-                throw new DependablyConfigException($"rule \"{metric}\" has an invalid severity", "INVALID_SEVERITY");
-            }
-
-            severity = items[0].GetString();
-            if (items.Count > 1)
-            {
-                if (items[1].ValueKind != JsonValueKind.Object)
-                {
-                    throw new DependablyConfigException($"rule \"{metric}\" options must be an object", "INVALID_RULE_OPTIONS");
-                }
-
-                options = items[1];
-            }
-        }
-        else
-        {
-            throw new DependablyConfigException(
-                $"rule \"{metric}\" must be a severity string or [severity, options]", "INVALID_SEVERITY");
-        }
+        var (severity, options) = ReadRuleEntry(metric, entry);
 
         if (severity is not ("error" or "warn" or "off"))
         {
@@ -405,12 +405,9 @@ public sealed class CodeMetricsConfig
     {
         if (!TryGetObject(root, section, out var el)) return;
 
-        foreach (var prop in el.EnumerateObject())
+        foreach (var name in el.EnumerateObject().Select(prop => prop.Name).Where(name => !KnownSectionKeys.Contains(name)))
         {
-            if (!KnownSectionKeys.Contains(prop.Name))
-            {
-                warnings.Add(new DependablyWarning("UNKNOWN_KEY", $"unknown key \"{section}.{prop.Name}\" in .dependably — ignoring"));
-            }
+            warnings.Add(new DependablyWarning("UNKNOWN_KEY", $"unknown key \"{section}.{name}\" in .dependably — ignoring"));
         }
     }
 
