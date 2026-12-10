@@ -101,11 +101,21 @@ public class DependablyConfigV1Tests : IDisposable
     // ---- unknown key ----
 
     [Fact]
-    public void UnknownKeyInReadSectionWarns()
+    public void UnknownKeyInOwnSectionWarns()
     {
         var path = Write(".dependably", """{ "codemetrics": { "bogusKey": 1, "rules": {} } }""");
         var cfg = CodeMetricsConfig.Load(path, _dir);
         Assert.True(HasWarning(cfg, "UNKNOWN_KEY"));
+    }
+
+    // common is shared with every sibling tool, so an unrecognised key there is routinely a key
+    // another tool reads. It is ignored, exactly as an unknown rule id in common already is.
+    [Fact]
+    public void UnknownKeyInCommonIsIgnored()
+    {
+        var path = Write(".dependably", """{ "common": { "allowedFrameworks": ["net8.0"] }, "codemetrics": { "rules": {} } }""");
+        var cfg = CodeMetricsConfig.Load(path, _dir);
+        Assert.False(HasWarning(cfg, "UNKNOWN_KEY"));
     }
 
     [Fact]
@@ -162,10 +172,23 @@ public class DependablyConfigV1Tests : IDisposable
     }
 
     [Fact]
-    public void NonMetricRuleIdIgnoredForThresholds()
+    public void OwnSectionUnknownRuleIdInRulesMapIsUnknownRule()
     {
-        // A rule id that isn't a metric (e.g. a hypothetical lint rule) carries no gate and does not error.
-        var path = Write(".dependably", """{ "codemetrics": { "rules": { "cyclomatic": ["error", { "max": 25 }] } } }""");
+        // codemetrics has no "known but non-metric" rule id: anything outside the six metric ids in
+        // its own `rules` map is unknown by definition (spec §8).
+        var path = Write(".dependably", """{ "codemetrics": { "rules": { "no-such-metric": "error" } } }""");
+        var ex = Assert.Throws<DependablyConfigException>(() => CodeMetricsConfig.Load(path, _dir));
+        Assert.Equal("UNKNOWN_RULE", ex.Code);
+    }
+
+    [Fact]
+    public void CommonSectionUnknownRuleIdInRulesMapTolerated()
+    {
+        // The identical unknown id in `common.rules` is silently ignored — common is shared with
+        // sibling tools, so an id codemetrics doesn't recognise there is more likely a sibling
+        // tool's than a typo.
+        var path = Write(".dependably",
+            """{ "common": { "rules": { "no-such-metric": "error" } }, "codemetrics": { "rules": { "cyclomatic": ["error", { "max": 25 }] } } }""");
         var cfg = CodeMetricsConfig.Load(path, _dir);
         Assert.Single(cfg.FailOn);
     }

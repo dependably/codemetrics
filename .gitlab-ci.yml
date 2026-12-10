@@ -5,20 +5,41 @@
 #        test  ->  pack  ->  sbom  ->  mirror-to-github (manual, default branch + v* tags)
 #
 # A release is cut by pushing a v<version> tag: the tag pipeline runs the gating jobs, then
-# `publish` (private feed) and `mirror-to-github` (pushes the tag to the public GitHub repo,
-# whose Actions workflow then publishes to nuget.org via Trusted Publishing) are available.
+# `publish` (private feed) and `mirror-to-github` (pushes a signed squash commit plus the signed
+# tag to the public GitHub repo, whose Actions workflow then publishes to nuget.org via Trusted
+# Publishing) are available.
 #
 #   test            build + xUnit tests (tests/CodeMetrics.Tests), format (advisory),
 #                   secret + SAST + Sonar scans
-#   pack            `dotnet pack` the .nupkg tool, kept as a job artifact
+#   pack            `dotnet pack` the .nupkg tool + its .snupkg symbols, kept as job artifacts
 #   sbom            CycloneDX SBOM (every pipeline), kept as an artifact
 #   sbom-publish    upload the SBOM to Dependency-Track (default branch, if configured)
+#   sbom-publish-dependably  upload the SBOM to Dependably (default branch; advisory)
 #   publish         manual gate -> private NuGet feed (on a v* tag)
 #   mirror-to-github  manual gate -> public GitHub mirror (default branch sync + release tags)
 #
+# The GitHub mirror (ci/mirror-to-github.sh). github.com/dependably/codemetrics requires signed
+# commits on every branch, and GitLab history is not signed, so it cannot be pushed as-is.
+# Each mirror run instead pushes ONE squash commit, SSH-signed by the release bot, on top of
+# GitHub's current main; on a v* tag pipeline it also pushes a signed annotated tag at that
+# commit. GitHub main is therefore a chain of signed squash commits, each carrying a
+# `GitLab-Source: <sha>` trailer naming the GitLab commit it was made from. The trees are
+# identical to GitLab's; the commit SHAs (and the tag objects) are not. Nothing is
+# force-pushed: the job refuses to run if GitHub main does not descend from what GitLab
+# published.
+#
 # Required CI/CD variables ("Protected" + "Masked"):
-#   REGISTRY_URL, REGISTRY_KEY, dependencyTrack_url, dependencyTrack_token,
+#   REGISTRY_URL, REGISTRY_PUBLISH_KEY, dependencyTrack_url, dependencyTrack_token,
 #   SNYK_TOKEN, SONAR_HOST_URL, SONAR_TOKEN, SONAR_PROJECT_KEY, GITHUB_TOKEN
+# Group-level variables the mirror also reads (defined on the moonlitlabs group, not here):
+#   RELEASE_SIGNING_KEY_B64  base64 of the release bot's passphrase-less SSH signing key.
+#                            Protected + masked, so it is present only on a protected ref:
+#                            the default branch and the v* tags must both be protected, or
+#                            the mirror job stops with the variable empty.
+#   RELEASE_BOT_EMAIL        a verified email of the GitHub account that holds that key
+#                            (GitHub marks the commit Verified only when the two match).
+# Optional: DEPENDABLY_SBOM_TOKEN (a Dependably token with the "SBOM upload" scope), read by
+#   sbom-publish-dependably.
 
 workflow:
   rules:
@@ -43,6 +64,9 @@ stages:
   - mirror
 
 variables:
+  # OCI pull-through mirror for CI container images (the runners cannot reach Docker Hub's
+  # CDN). Authenticated pulls use the group-level DOCKER_AUTH_CONFIG variable.
+  DEP_IMAGE_REGISTRY: "dependably.northwardlabs.ca"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   NUGET_PACKAGES: "${CI_PROJECT_DIR}/.nuget/packages"
@@ -136,6 +160,19 @@ sonarqube-check:
     - dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
   allow_failure: true
 
+# Verifies the vendored conformance/dependably/ copy (tests/CodeMetrics.Tests/
+# conformance/) still matches the commit VENDOR.md pins it to. VENDOR.md records that
+# provenance but proves nothing on its own — this turns the pin into a checked assertion
+# instead of a comment nobody re-reads. It does NOT fail because the spec repo's main has
+# moved on; sitting on an older commit is a legitimate, deliberate choice. It fails only
+# when the local copy no longer matches what it claims to be pinned at.
+vendor-corpus-check:
+  stage: test
+  image: ${DEP_IMAGE_REGISTRY}/library/alpine:3@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+  script:
+    - apk add --no-cache git diffutils
+    - sh ci/verify-vendored-corpus.sh tests/CodeMetrics.Tests/conformance
+
 pack:
   stage: pack
   <<: *dotnet_cache
@@ -144,6 +181,7 @@ pack:
   artifacts:
     paths:
       - artifacts/*.nupkg
+      - artifacts/*.snupkg
     expire_in: 1 week
 
 sbom:
@@ -162,7 +200,7 @@ sbom:
 # Skipped (not failed) when dependencyTrack_token is unset.
 sbom-publish:
   stage: sbom-publish
-  image: alpine:3
+  image: ${DEP_IMAGE_REGISTRY}/library/alpine:3@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
   interruptible: false
   needs:
     - job: sbom
@@ -195,6 +233,70 @@ sbom-publish:
         *) echo "SBOM upload failed (HTTP $status):" >&2; cat /tmp/bom.out >&2; exit 1;;
       esac
 
+# Uploads the same sbom.json to Dependably's own SBOM API. One PUT with the raw CycloneDX
+# document as the body and the target in the query string: autoCreate stands the project and
+# version up on first upload, isLatest promotes it, and a re-upload of the same version is a
+# merge rather than a duplicate. The version label is `main` for the moving head and never asks for promotion, so `latest`
+# stays on a shipped release and a released version's inventory is never overwritten by
+# unreleased code (same convention as dependably-community). Authenticates with DEPENDABLY_SBOM_TOKEN, a Dependably token
+# minted with the "SBOM upload" scope (the endpoint checks the `sbom:upload` capability, which
+# the registry read and publish tokens do not carry). The Dependency-Track upload above is
+# unchanged; this runs alongside it.
+#
+# allow_failure: it is not yet established that DEPENDABLY_SBOM_TOKEN is available to this
+# project. The job therefore always runs on the default branch and fails loudly when the token
+# is empty, and allow_failure turns that into a visible warning on the pipeline: a rule that
+# skipped the job would hide the gap, and a hard failure would turn main red over a variable
+# nobody has provisioned. Drop allow_failure once the token is confirmed.
+sbom-publish-dependably:
+  stage: sbom-publish
+  image: ${DEP_IMAGE_REGISTRY}/library/alpine:3@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+  # External write: never auto-cancel mid-upload.
+  interruptible: false
+  allow_failure: true
+  needs:
+    - job: sbom
+      artifacts: true
+  resource_group: sbom-publish-dependably
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      if [ -z "${REGISTRY_URL:-}" ] || [ -z "${DEPENDABLY_SBOM_TOKEN:-}" ]; then
+        echo "ERROR: REGISTRY_URL and DEPENDABLY_SBOM_TOKEN must be set as CI/CD variables." >&2
+        echo "       DEPENDABLY_SBOM_TOKEN is a Dependably token with the SBOM upload scope." >&2
+        echo "       If it is Protected and still empty here, this ref is not protected." >&2
+        echo "       The SBOM was NOT uploaded to Dependably." >&2
+        exit 1
+      fi
+    - apk add --no-cache curl
+    - |
+      set -eu
+      if [ ! -s sbom.json ]; then
+        echo "ERROR: sbom.json (from the sbom job artifact) is missing." >&2
+        exit 1
+      fi
+      BASE="${REGISTRY_URL%/}"
+      PROJECT="Dependably.CodeMetrics"
+      VERSION="${CI_COMMIT_TAG:-main}"
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then IS_LATEST=true; else IS_LATEST=false; fi
+      if [ -z "$VERSION" ]; then
+        echo "ERROR: could not determine <Version> from src/CodeMetrics/CodeMetrics.csproj." >&2
+        exit 1
+      fi
+      echo "Publishing SBOM ($(wc -c < sbom.json) bytes) for $PROJECT@$VERSION to $BASE/api/v1/sbom"
+      status=$(curl -sS -o /tmp/sbom.out -w '%{http_code}' \
+        -X PUT "$BASE/api/v1/sbom?projectName=$PROJECT&projectVersion=$VERSION&autoCreate=true&isLatest=$IS_LATEST" \
+        -H "Authorization: Bearer $DEPENDABLY_SBOM_TOKEN" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json, application/problem+json" \
+        --data-binary @sbom.json)
+      case "$status" in
+        200) echo "OK: SBOM uploaded to Dependably:"; cat /tmp/sbom.out; echo;;
+        403) echo "SBOM upload to Dependably refused (HTTP 403): DEPENDABLY_SBOM_TOKEN lacks the sbom:upload capability. Mint it with the SBOM upload scope in Dependably (Tokens)." >&2; cat /tmp/sbom.out >&2; exit 1;;
+        *) echo "SBOM upload to Dependably failed (HTTP $status):" >&2; cat /tmp/sbom.out >&2; exit 1;;
+      esac
+
 publish:
   stage: publish
   interruptible: false
@@ -207,17 +309,38 @@ publish:
       allow_failure: false
   script:
     - |
-      if [ -z "$REGISTRY_URL" ] || [ -z "$REGISTRY_KEY" ]; then
-        echo "ERROR: REGISTRY_URL and REGISTRY_KEY must be set as CI/CD variables." >&2
+      # REGISTRY_PUBLISH_KEY is the publish credential: protected + masked, so it
+      # resolves only on protected refs. REGISTRY_KEY is the unprotected read token
+      # and is scoped read-only on the registry — it cannot push, so it is not
+      # accepted here even as a fallback. An empty value on a protected ref means
+      # the variable is missing or the ref is not actually protected.
+      if [ -z "$REGISTRY_URL" ] || [ -z "$REGISTRY_PUBLISH_KEY" ]; then
+        echo "ERROR: REGISTRY_URL and REGISTRY_PUBLISH_KEY must be set as CI/CD variables." >&2
+        echo "       REGISTRY_PUBLISH_KEY must be Protected + Masked; if it is set and still" >&2
+        echo "       empty here, this ref is not protected (add 'v*' to Protected Tags)." >&2
         exit 1
       fi
     - PKG=$(ls artifacts/*.nupkg)
     - FEED="${REGISTRY_URL%/}/nuget/v3/index.json"
     - echo "Publishing $PKG to $FEED"
-    - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_KEY" --skip-duplicate
+    # --no-symbols is deliberate. `dotnet nuget push` otherwise also pushes the sibling .snupkg
+    # automatically, and the GitLab NuGet registry does not accept symbol packages — that push
+    # would fail the release on a feed that was never the symbols' destination. The .snupkg is
+    # retained as a `pack` artifact and belongs on a symbol server (nuget.org / SymbolSource).
+    - dotnet nuget push "$PKG" --source "$FEED" --api-key "$REGISTRY_PUBLISH_KEY" --skip-duplicate --no-symbols
 
+# Mirrors to the public GitHub repo as one SSH-signed squash commit (plus, on a v* tag
+# pipeline, a signed annotated tag at that commit). See ci/mirror-to-github.sh and the header
+# of this file. No --force and no --tags: a branch pipeline syncs main only, a tag pipeline
+# mirrors that one tag, and the script refuses to run when GitHub main does not descend from
+# a commit GitLab published. GIT_DEPTH 0 because that check needs full history.
 mirror-to-github:
   stage: mirror
+  # Same digest-pinned alpine/git image dependably-community's release-to-github uses. Its
+  # entrypoint is `git`, so it is cleared to let the runner start a shell.
+  image:
+    name: ${DEP_IMAGE_REGISTRY}/alpine/git@sha256:d453f54c83320412aa89c391b076930bd8569bc1012285e8c68ce2d4435826a3
+    entrypoint: [""]
   interruptible: false
   resource_group: mirror-to-github
   variables:
@@ -234,23 +357,6 @@ mirror-to-github:
       when: manual
       allow_failure: false
   script:
-    - |
-      if [ -z "$GITHUB_TOKEN" ]; then
-        echo "ERROR: GITHUB_TOKEN must be set (GitHub PAT with Contents:write on dependably/codemetrics)." >&2
-        exit 1
-      fi
-    - |
-      set -eu
-      git remote remove github 2>/dev/null || true
-      git remote add github "https://x-access-token:${GITHUB_TOKEN}@github.com/dependably/codemetrics.git"
-      # GitLab is the single source of truth; force-push so the public mirror always reflects it,
-      # even after an intentional history rewrite. Community changes come in via GitLab, not the mirror.
-      if [ -n "${CI_COMMIT_TAG:-}" ]; then
-        echo "Release tag ${CI_COMMIT_TAG}: pushing tag to github.com/dependably/codemetrics"
-        git push --force github "refs/tags/${CI_COMMIT_TAG}"
-      else
-        echo "Mirroring ${CI_DEFAULT_BRANCH} + tags to github.com/dependably/codemetrics"
-        git push --force github "HEAD:refs/heads/${CI_DEFAULT_BRANCH}"
-        git push --force github --tags
-      fi
-      git remote remove github
+    # ssh-keygen signs and verifies the commit; the script itself needs bash.
+    - apk add --no-cache bash openssh-keygen
+    - bash ci/mirror-to-github.sh dependably/codemetrics

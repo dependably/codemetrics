@@ -27,7 +27,10 @@ public sealed record DependablyWarning(string Code, string Message);
 /// (canonical <c>rules</c> wins; a DEPRECATED_KEY warning is emitted). <c>failOn.severity</c>
 /// gates on interpreted-diagnosis severity (the ladder the CLI <c>--fail-on severity=</c> accepts).
 /// CLI options merge over the file. Unknown top-level sections are ignored; an unknown key inside
-/// a read section warns. See docs/dependably-config-spec.md.
+/// the <c>codemetrics</c> section warns, while one inside <c>common</c> is ignored because it may
+/// belong to a sibling tool. A rule id in <c>codemetrics.rules</c> outside the six metric ids is
+/// rejected as UNKNOWN_RULE; the same id in <c>common.rules</c> is tolerated for the same reason.
+/// See docs/dependably-config-spec.md in the Dependably spec repository.
 /// </summary>
 public sealed class CodeMetricsConfig
 {
@@ -176,7 +179,6 @@ public sealed class CodeMetricsConfig
 
             ValidateVersion(root, path);
 
-            WarnUnknownKeys(root, "common", warnings);
             WarnUnknownKeys(root, SectionKey, warnings);
 
             var failOn = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
@@ -198,13 +200,11 @@ public sealed class CodeMetricsConfig
 
     private static void ValidateVersion(JsonElement root, string path)
     {
-        if (root.TryGetProperty("version", out var v))
+        if (root.TryGetProperty("version", out var v)
+            && (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var version) || version > SupportedVersion))
         {
-            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var version) || version > SupportedVersion)
-            {
-                throw new DependablyConfigException(
-                    $"Unsupported .dependably version in {path} (this build supports up to {SupportedVersion})", "CONFIG_VERSION");
-            }
+            throw new DependablyConfigException(
+                $"Unsupported .dependably version in {path} (this build supports up to {SupportedVersion})", "CONFIG_VERSION");
         }
     }
 
@@ -244,8 +244,11 @@ public sealed class CodeMetricsConfig
     /// <summary>
     /// Reads a section's <c>rules</c> map into (metric -> threshold-or-null). A value of null means the
     /// rule is present but <c>off</c> (clears the gate). Only the six metric rule ids are threshold-
-    /// bearing; a non-metric rule id in the map is left to exception/own-section validation elsewhere and
-    /// ignored here.
+    /// bearing. In the tool's own section a rule id outside that set is unknown and rejected as
+    /// <c>UNKNOWN_RULE</c> (spec §8) — codemetrics has no "known but non-metric" rule id at all, so
+    /// anything else in <c>codemetrics.rules</c> is by definition a typo or a foreign id. The same id in
+    /// <c>common</c> is silently ignored: <c>common</c> is shared with every sibling tool, so an id
+    /// codemetrics doesn't recognise there is more likely a sibling tool's than a typo.
     /// </summary>
     private static Dictionary<string, double?> ReadRuleMetrics(JsonElement root, string section)
     {
@@ -254,11 +257,54 @@ public sealed class CodeMetricsConfig
 
         foreach (var rule in rules.EnumerateObject())
         {
-            if (!MetricRules.Contains(rule.Name)) continue;
+            if (!MetricRules.Contains(rule.Name))
+            {
+                if (section == SectionKey)
+                {
+                    throw new DependablyConfigException(
+                        $"Unknown rule \"{rule.Name}\" in rules (known rules: {string.Join(", ", DependablyExceptions.KnownRules)})",
+                        "UNKNOWN_RULE");
+                }
+
+                continue;
+            }
+
             result[rule.Name.ToLowerInvariant()] = ReadRuleThreshold(rule.Name, rule.Value);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Unpacks a rule entry into its two shapes (spec §8): a bare severity string, or a
+    /// <c>[severity, options]</c> array whose optional second element is the options object. Validates
+    /// only the entry's shape — whether the severity <em>word</em> is legal, and what the options mean,
+    /// is <see cref="ReadRuleThreshold"/>'s job.
+    /// </summary>
+    private static (string? Severity, JsonElement? Options) ReadRuleEntry(string metric, JsonElement entry)
+    {
+        if (entry.ValueKind == JsonValueKind.String) return (entry.GetString(), null);
+
+        if (entry.ValueKind != JsonValueKind.Array)
+        {
+            throw new DependablyConfigException(
+                $"rule \"{metric}\" must be a severity string or [severity, options]", "INVALID_SEVERITY");
+        }
+
+        var items = entry.EnumerateArray().ToList();
+        if (items.Count == 0 || items[0].ValueKind != JsonValueKind.String)
+        {
+            throw new DependablyConfigException($"rule \"{metric}\" has an invalid severity", "INVALID_SEVERITY");
+        }
+
+        if (items.Count == 1) return (items[0].GetString(), null);
+
+        if (items[1].ValueKind != JsonValueKind.Object)
+        {
+            throw new DependablyConfigException($"rule \"{metric}\" options must be an object", "INVALID_RULE_OPTIONS");
+        }
+
+        return (items[0].GetString(), items[1]);
     }
 
     /// <summary>
@@ -268,37 +314,7 @@ public sealed class CodeMetricsConfig
     /// </summary>
     private static double? ReadRuleThreshold(string metric, JsonElement entry)
     {
-        string? severity;
-        JsonElement? options = null;
-
-        if (entry.ValueKind == JsonValueKind.String)
-        {
-            severity = entry.GetString();
-        }
-        else if (entry.ValueKind == JsonValueKind.Array)
-        {
-            var items = entry.EnumerateArray().ToList();
-            if (items.Count == 0 || items[0].ValueKind != JsonValueKind.String)
-            {
-                throw new DependablyConfigException($"rule \"{metric}\" has an invalid severity", "INVALID_SEVERITY");
-            }
-
-            severity = items[0].GetString();
-            if (items.Count > 1)
-            {
-                if (items[1].ValueKind != JsonValueKind.Object)
-                {
-                    throw new DependablyConfigException($"rule \"{metric}\" options must be an object", "INVALID_RULE_OPTIONS");
-                }
-
-                options = items[1];
-            }
-        }
-        else
-        {
-            throw new DependablyConfigException(
-                $"rule \"{metric}\" must be a severity string or [severity, options]", "INVALID_SEVERITY");
-        }
+        var (severity, options) = ReadRuleEntry(metric, entry);
 
         if (severity is not ("error" or "warn" or "off"))
         {
@@ -379,16 +395,19 @@ public sealed class CodeMetricsConfig
         return severity;
     }
 
+    /// <summary>
+    /// Warns about keys the tool does not recognise in its own section (spec §8). Only the own section
+    /// is checked: <c>common</c> is shared with every sibling tool in the suite, so a key that is unknown
+    /// here is routinely a key another tool reads, and warning on it would train users to ignore the
+    /// warning. This mirrors the same tolerance <c>common</c> already gets for unknown rule ids.
+    /// </summary>
     private static void WarnUnknownKeys(JsonElement root, string section, List<DependablyWarning> warnings)
     {
         if (!TryGetObject(root, section, out var el)) return;
 
-        foreach (var prop in el.EnumerateObject())
+        foreach (var name in el.EnumerateObject().Select(prop => prop.Name).Where(name => !KnownSectionKeys.Contains(name)))
         {
-            if (!KnownSectionKeys.Contains(prop.Name))
-            {
-                warnings.Add(new DependablyWarning("UNKNOWN_KEY", $"unknown key \"{section}.{prop.Name}\" in .dependably — ignoring"));
-            }
+            warnings.Add(new DependablyWarning("UNKNOWN_KEY", $"unknown key \"{section}.{name}\" in .dependably — ignoring"));
         }
     }
 

@@ -66,6 +66,15 @@ unions the list keys, and merges `rules` per metric id.
 }
 ```
 
+An exception grandfathers a **metric threshold violation**, which is a gate input, not one of the
+entries in the JSON `findings` array. Those entries are interpreted diagnoses, a different object,
+so no emitted finding is suppressible and every one of them carries `"suppressed": false` with a
+null `suppressedBy`. That is a known divergence from the shared finding schema, recorded in the §8
+divergence table of `docs/finding-schema.md` in the [Dependably spec
+repository](https://gitlab.northwardlabs.ca/moonlitlabs/dependably-spec); closing it needs either
+metric violations emitted as findings or an exception-aware severity gate. Do not read a `false`
+here as evidence that an exception failed to apply — check the exit code and the gate instead.
+
 CLI options merge over the file: `--fail-on` overrides a metric threshold (or severity) and
 `--exclude` extends the globs. `.dependably-check` is the deprecated alias filename and is still
 read (with a stderr warning) during the migration window; the legacy `failOn.<metric>: N` form is a

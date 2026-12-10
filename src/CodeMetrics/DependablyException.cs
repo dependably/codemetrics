@@ -45,12 +45,12 @@ public sealed record DependablyException(
     DateOnly? Expires = null);
 
 /// <summary>
-/// Reference-parity port of npm-check's <c>src/exceptions.js</c> (and nucheck's
-/// <c>DependablyExceptions</c>): parse/validate exception entries and match findings. Kept
-/// behaviour-compatible with the shared conformance fixtures under
-/// <c>conformance/dependably/</c>.
+/// Parses, validates, and matches <c>.dependably</c> exception entries (spec §6). The behaviour is
+/// pinned by the shared conformance fixtures vendored under <c>tests/CodeMetrics.Tests/conformance/</c>
+/// from the Dependably spec repository, which every tool in the suite implements against — the fixtures
+/// are the contract, not any one sibling implementation.
 /// </summary>
-public static class DependablyExceptions
+public static partial class DependablyExceptions
 {
     /// <summary>The four finding selectors, in a stable order for messages.</summary>
     public static readonly string[] Selectors = ["package", "path", "symbol", "id"];
@@ -62,7 +62,15 @@ public static class DependablyExceptions
     public static readonly string[] KnownRules =
         ["cyclomatic", "cognitive", "mi", "nesting", "lcom4", "coupling"];
 
-    private static readonly Regex ExpiresPattern = new(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.Compiled);
+    /// <summary>
+    /// Shape gate for <c>expires</c> (spec §6.5): a literal <c>YYYY-MM-DD</c>, so a parseable but
+    /// non-ISO date like <c>3/1/2027</c> is rejected rather than silently reinterpreted. Source-
+    /// generated, and given a match timeout because an unbounded regex over config-supplied input is
+    /// a denial-of-service surface — the pattern is anchored and fixed-length so the timeout should
+    /// never fire, but the bound costs nothing and does not rely on that reasoning staying true.
+    /// </summary>
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex ExpiresPattern();
 
     /// <summary>
     /// Parse and validate an <c>exceptions</c> array element.
@@ -136,7 +144,7 @@ public static class DependablyExceptions
         }
 
         var raw = expEl.ValueKind == JsonValueKind.String ? expEl.GetString() : null;
-        if (raw is null || !ExpiresPattern.IsMatch(raw) || !DateOnly.TryParse(raw, out var parsed))
+        if (raw is null || !ExpiresPattern().IsMatch(raw) || !DateOnly.TryParse(raw, out var parsed))
         {
             throw new DependablyConfigException(
                 $"exception \"expires\" for rule \"{rule}\" must be a valid YYYY-MM-DD date", "EXCEPTION_BAD_EXPIRES");

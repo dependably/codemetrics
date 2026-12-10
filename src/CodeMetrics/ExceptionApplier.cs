@@ -11,8 +11,8 @@ namespace CodeMetrics;
 /// </summary>
 public sealed class ExceptionApplier
 {
-    private readonly IReadOnlyList<DependablyException> _live;
-    private readonly IReadOnlyList<DependablyException> _expired;
+    private readonly List<DependablyException> _live;
+    private readonly List<DependablyException> _expired;
     private readonly HashSet<DependablyException> _used = [];
     private readonly object _gate = new();
 

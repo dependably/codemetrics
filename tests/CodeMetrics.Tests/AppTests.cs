@@ -255,6 +255,19 @@ public class AppTests : IDisposable
         Assert.Equal("src.cs", nesting.GetProperty("location").GetProperty("file").GetString());
         Assert.True(nesting.GetProperty("location").GetProperty("line").GetInt32() > 0);
 
+        // Every finding carries the full key set, suppression pair included, so a consumer never has
+        // to branch on whether the key is present.
+        foreach (var finding in findings.EnumerateArray())
+        {
+            foreach (var key in new[] { "severity", "ruleId", "category", "message", "location", "remediation", "suppressed", "suppressedBy" })
+            {
+                Assert.True(finding.TryGetProperty(key, out _), $"finding is missing \"{key}\"");
+            }
+
+            Assert.False(finding.GetProperty("suppressed").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, finding.GetProperty("suppressedBy").ValueKind);
+        }
+
         // Raw metric tables are preserved verbatim under extra.metrics.
         var metrics = root.GetProperty("extra").GetProperty("metrics");
         Assert.True(metrics.GetProperty("Methods").GetArrayLength() >= 4);
