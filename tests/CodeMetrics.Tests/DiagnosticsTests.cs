@@ -369,4 +369,32 @@ public class DiagnosticsTests
     [InlineData("BlobStore", "class", 4, false)]
     public void LooksLikeDataTypeClassifies(string name, string kind, int methods, bool expected)
         => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
+
+    // ---- hub: an interface is a contract, not a facade ----
+
+    [Fact]
+    public void HubNotRaisedForInterface()
+    {
+        var wide = Type(name: "IOrdersClient", methodCount: 30, wmc: 30, inRepo: 60, lcom: 0);
+        Assert.Contains(Diagnostics.ForType(wide), d => d.Kind == "hub"); // precondition: a class this wide is a hub
+        Assert.DoesNotContain(Diagnostics.ForType(wide with { Kind = "interface" }), d => d.Kind == "hub");
+    }
+
+    // ---- data holders: value vocabularies and error types ----
+
+    [Theory]
+    [InlineData("OrderStateEnumeration", "class", 2, true)]
+    [InlineData("CurrencyEnums", "class", 1, true)]
+    [InlineData("NotFoundException", "class", 1, true)]
+    [InlineData("OrderService", "class", 1, false)]
+    public void LooksLikeDataTypeRecognizesEnumerationAndExceptionTypes(string name, string kind, int methods, bool expected)
+        => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
+
+    [Theory]
+    [InlineData("Colors", "Enumeration", true)]        // the class-based enum pattern, whatever the subclass is called
+    [InlineData("OrderRejected", "DomainException", true)]
+    [InlineData("OrderService", "ServiceBase", false)]
+    [InlineData("OrderService", null, false)]
+    public void LooksLikeDataTypeConsidersTheBaseClassName(string name, string? baseTypeName, bool expected)
+        => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, "class", methodCount: 2, baseTypeName));
 }

@@ -63,7 +63,10 @@ public static class ConsoleReporter
 
         Table(
             "TYPES BY LACK OF COHESION (LCOM4)",
-            result.Types.Where(t => t.Lcom4 > 1).OrderByDescending(t => t.Lcom4)
+            // Stateless types are left out: with no instance state to share, every method is its own
+            // component and LCOM4 equals the method count by construction (a controller that only forwards
+            // to a base-class helper, a static utility class). The diagnoses apply the same guard.
+            result.Types.Where(t => t.Lcom4 > 1 && t.FieldCount >= 1).OrderByDescending(t => t.Lcom4)
                 .ThenBy(t => t.Namespace, StringComparer.Ordinal).ThenBy(t => t.Name, StringComparer.Ordinal), top,
             t => (t.Lcom4.ToString(), t.Name, t.Namespace),
             t => Diagnostics.Lcom4(t.Lcom4),

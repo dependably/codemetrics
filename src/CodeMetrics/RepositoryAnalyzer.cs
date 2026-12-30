@@ -315,6 +315,7 @@ public static class RepositoryAnalyzer
         data.WeightedMethods += metric.Cyclomatic;
         data.Maintainabilities.Add(metric.MaintainabilityIndex);
         data.MethodCount++;
+        if (memberDecl is not ConstructorDeclarationSyntax) data.BehaviorMethodCount++;
     }
 
     // ---- Per-type semantic extraction: compact facts only, model released after the tree. ----
@@ -666,7 +667,7 @@ public static class RepositoryAnalyzer
             set.Add(data.TypeKey);
             counts[data.Namespace]++;
             if (data.IsAbstract) abstractCounts[data.Namespace]++;
-            if (!Diagnostics.LooksLikeDataType(data.Name, data.Kind, data.MethodCount))
+            if (!Diagnostics.LooksLikeDataType(data.Name, data.Kind, data.BehaviorMethodCount, SimpleName(data.BaseTypeKey)))
                 dataOnly[data.Namespace] = false;
         }
 
@@ -863,6 +864,15 @@ public static class RepositoryAnalyzer
 
     private static string Key(ISymbol symbol) => symbol.OriginalDefinition.ToDisplayString();
 
+    /// <summary>The unqualified, non-generic name of a type key ("A.B.Base&lt;T&gt;" -> "Base"), or null.</summary>
+    private static string? SimpleName(string? typeKey)
+    {
+        if (typeKey is null) return null;
+        int generic = typeKey.IndexOf('<');
+        var name = generic >= 0 ? typeKey[..generic] : typeKey;
+        return name[(name.LastIndexOf('.') + 1)..];
+    }
+
     private static string NamespaceOf(INamedTypeSymbol symbol)
         => symbol.ContainingNamespace is { IsGlobalNamespace: false } ns
             ? ns.ToDisplayString()
@@ -888,6 +898,8 @@ public static class RepositoryAnalyzer
         public readonly HashSet<string> ReferencedKeys = new();
         public int WeightedMethods;
         public int MethodCount;
+        /// <summary>Methods other than constructors: what separates a logic type from a data holder.</summary>
+        public int BehaviorMethodCount;
         public readonly List<double> Maintainabilities = new();
         public readonly List<LcomMethod> LcomMethods = new();
 
@@ -915,6 +927,7 @@ public static class RepositoryAnalyzer
             Sloc += other.Sloc;
             WeightedMethods += other.WeightedMethods;
             MethodCount += other.MethodCount;
+            BehaviorMethodCount += other.BehaviorMethodCount;
             ReferencedKeys.UnionWith(other.ReferencedKeys);
             Maintainabilities.AddRange(other.Maintainabilities);
             LcomMethods.AddRange(other.LcomMethods);

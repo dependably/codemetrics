@@ -681,4 +681,35 @@ public class AppTests : IDisposable
             File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
+
+    // ---- the LCOM4 table ranks only types that have state to be incohesive about ----
+
+    [Fact]
+    public void CohesionTableLeavesOutStatelessTypes()
+    {
+        WriteSrc("src.cs", """
+            namespace N;
+            public class Forwarder
+            {
+                public int A(int x) => x;
+                public int B(int x) => x;
+                public int C(int x) => x;
+            }
+            public class Split
+            {
+                private int _a;
+                private int _b;
+                public int GetA() => _a;
+                public int GetB() => _b;
+            }
+            """);
+
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        var table = Section(outp, "TYPES BY LACK OF COHESION (LCOM4)", "TYPES BY DEPTH OF INHERITANCE");
+        // Forwarder has no fields, so its LCOM4 of 3 is just its method count; Split's 2 is real.
+        Assert.Contains("Split", table);
+        Assert.DoesNotContain("Forwarder", table);
+    }
 }
