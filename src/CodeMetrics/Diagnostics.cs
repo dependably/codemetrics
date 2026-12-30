@@ -130,7 +130,13 @@ public static class Diagnostics
     private static string Over(int v, int t) => v >= t ? $" (>={t})" : "";
 
     /// <summary>Appends <c>" (&lt;t)"</c> when <paramref name="v"/> is below the threshold <paramref name="t"/>.</summary>
-    private static string Under(double v, double t) => v < t ? $" (<{t:0})" : "";
+    private static string Under(double v, double t) => v < t ? Inv($" (<{t:0})") : "";
+
+    /// <summary>
+    /// Formats with the invariant culture. Diagnosis details are part of the JSON output and are read by
+    /// scripts, so a fractional value must not switch to a decimal comma under a comma-decimal locale.
+    /// </summary>
+    private static string Inv(FormattableString text) => FormattableString.Invariant(text);
 
     // ---- Test-code detection: test classes legitimately have many independent methods (high LCOM4)
     // and broad coupling, so they are excluded from *diagnoses* (their raw metrics still appear). ----
@@ -193,7 +199,7 @@ public static class Diagnostics
                 Max(Cyclomatic(m.Cyclomatic), Cognitive(m.Cognitive), Maintainability(m.MaintainabilityIndex)),
                 subject, loc,
                 $"cyclomatic {m.Cyclomatic}{Over(m.Cyclomatic, 21)}, cognitive {m.Cognitive}{Over(m.Cognitive, 25)}, " +
-                $"MI {m.MaintainabilityIndex:0.0}{Under(m.MaintainabilityIndex, 30)}");
+                Inv($"MI {m.MaintainabilityIndex:0.0}") + Under(m.MaintainabilityIndex, 30));
 
         // General "complex method" - evaluated BEFORE the deep-nesting / long-parameter-list labels
         // so a High/Critical-band method reports its true severity instead of being masked by a
@@ -205,7 +211,7 @@ public static class Diagnostics
         if (band >= Severity.High)
             return new Diagnosis("complex-method", "Complex method", band, subject, loc,
                 $"cyclomatic {m.Cyclomatic}{Over(m.Cyclomatic, 21)}, cognitive {m.Cognitive}{Over(m.Cognitive, 25)}, " +
-                $"MI {m.MaintainabilityIndex:0.0}{Under(m.MaintainabilityIndex, 20)}");
+                Inv($"MI {m.MaintainabilityIndex:0.0}") + Under(m.MaintainabilityIndex, 20));
 
         if (m.MaxNesting >= 4)
             return new Diagnosis("deep-nesting", "Deeply nested method",
@@ -425,7 +431,7 @@ public static class Diagnostics
             return new Diagnosis("architectural-rigidity", "Architectural rigidity (zone of pain)",
                 n.DistanceFromMainSequence >= 0.8 ? Severity.High : Severity.Medium,
                 n.Name, n.Name,
-                $"D {n.DistanceFromMainSequence:0.00}, Ca {n.AfferentCoupling}, abstractness {n.Abstractness:0.00} - concrete and widely depended on");
+                Inv($"D {n.DistanceFromMainSequence:0.00}, Ca {n.AfferentCoupling}, abstractness {n.Abstractness:0.00} - concrete and widely depended on"));
 
         return null;
     }

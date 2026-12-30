@@ -681,4 +681,28 @@ public class AppTests : IDisposable
             File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
+
+    // ---- output does not depend on the machine's culture ----
+
+    private static T WithCulture<T>(string name, Func<T> body)
+    {
+        var old = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+        try { return body(); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = old; }
+    }
+    [Fact]
+    public void ConsoleReportUsesDecimalPointUnderCommaDecimalCulture()
+    {
+        WriteSrc("src.cs", RichSource);
+
+        var (code, outp, _) = WithCulture("tr-TR", () => Run(_dir));
+
+        Assert.Equal(0, code);
+        // Cyclomatic 1+1+1+5+1 over 5 methods. A comma-decimal culture used to print "1,8".
+        Assert.Contains("avg cyclomatic         1.8", outp);
+        var namespaces = outp[outp.IndexOf("NAMESPACES", StringComparison.Ordinal)..];
+        Assert.Contains("0.00", namespaces);
+        Assert.DoesNotContain("0,00", namespaces);
+    }
 }

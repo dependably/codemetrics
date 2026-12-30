@@ -10,6 +10,13 @@ All notable changes to codemetrics are documented here. The format follows
 - Roslyn (`Microsoft.CodeAnalysis.CSharp`) moves from 4.11.0 to 4.14.0, the last 4.x release, which
   brings the finished C# 13 parser and its fixes. No metric definition or golden value changed.
 
+### Fixed
+
+- Numbers no longer follow the machine's culture. Under a comma-decimal locale the console report
+  printed `avg cyclomatic 2,57`, and the diagnosis detail - which is also the `message` of a JSON
+  finding - read `MI 18,7` / `D 1,00`, so the same repository produced different JSON on different
+  machines.
+
 ## [0.1.2] - 2026-08-13
 
 ### Added

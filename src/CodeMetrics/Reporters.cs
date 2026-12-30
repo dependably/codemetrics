@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace CodeMetrics;
 
 // S109 (magic numbers): the literals here are fixed table column widths / padding for console layout
@@ -24,9 +26,9 @@ public static class ConsoleReporter
         Console.WriteLine($"  types                  {s.Types}");
         Console.WriteLine($"  methods                {s.Methods}");
         Console.WriteLine($"  source lines           {s.TotalSloc}");
-        Console.WriteLine($"  avg cyclomatic         {s.AverageCyclomatic}");
-        Console.WriteLine($"  avg cognitive          {s.AverageCognitive}");
-        Console.WriteLine($"  avg maintainability    {s.AverageMaintainabilityIndex}");
+        Console.WriteLine(Inv($"  avg cyclomatic         {s.AverageCyclomatic}"));
+        Console.WriteLine(Inv($"  avg cognitive          {s.AverageCognitive}"));
+        Console.WriteLine(Inv($"  avg maintainability    {s.AverageMaintainabilityIndex}"));
         Console.WriteLine($"  max cyclomatic         {s.MaxCyclomatic}");
         Console.WriteLine($"  max cognitive          {s.MaxCognitive}");
         Console.WriteLine();
@@ -50,7 +52,7 @@ public static class ConsoleReporter
         MethodTable(
             "METHODS BY LOWEST MAINTAINABILITY INDEX",
             result.Offenders.ByLowestMaintainability, s.Methods, top,
-            m => m.MaintainabilityIndex.ToString("0.0"),
+            m => m.MaintainabilityIndex.ToString("0.0", CultureInfo.InvariantCulture),
             m => Diagnostics.Maintainability(m.MaintainabilityIndex));
 
         Table(
@@ -247,12 +249,14 @@ public static class ConsoleReporter
         foreach (var n in shown)
             Console.WriteLine(
                 $"  {n.AfferentCoupling,4} {n.EfferentCoupling,4} " +
-                $"{n.Instability,5:0.00} {n.Abstractness,5:0.00} {n.DistanceFromMainSequence,5:0.00}  {n.Name}");
+                Inv($"{n.Instability,5:0.00} {n.Abstractness,5:0.00} {n.DistanceFromMainSequence,5:0.00}  {n.Name}"));
         TruncationFooter(shown.Count, namespaces.Count, top);
         Console.WriteLine();
     }
 
     private static string Where(string file, int line) => $"{Path.GetFileName(file)}:{line}";
+
+    private static string Inv(FormattableString text) => FormattableString.Invariant(text);
 
     private static void Line(char c) => Console.WriteLine(new string(c, 64));
 }
