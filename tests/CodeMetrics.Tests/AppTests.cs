@@ -681,4 +681,20 @@ public class AppTests : IDisposable
             File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
+
+    // ---- the summary says when method diagnoses were left out ----
+
+    [Fact]
+    public void SummaryNotesMethodDiagnosesLeftOutOfTheReport()
+    {
+        var methods = string.Concat(Enumerable.Range(0, 60).Select(i =>
+            $"    public void M{i}(int x) {{ if (x > 0) {{ if (x > 1) {{ if (x > 2) {{ if (x > 3) {{ System.Console.WriteLine(x); }} }} }} }} }}\n"));
+        WriteSrc("src.cs", "namespace N;\npublic class Deep\n{\n" + methods + "}\n");
+
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        // 60 diagnosable methods, the pool keeps 50: the count in SUMMARY is a floor and must say so.
+        Assert.Contains("10 more method-level diagnoses not listed", outp);
+    }
 }

@@ -5,6 +5,13 @@ All notable changes to codemetrics are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `extra.Meta.MethodDiagnosesOmitted`, and a line in the console summary when it is non-zero.
+  Method-level diagnoses are produced for the worst `max(50, --top)` methods only, so on a large
+  repository the per-severity counts stop at the pool size; the report now says how many further
+  methods would have earned a diagnosis instead of leaving the count to be read as a total.
+
 ### Changed
 
 - Roslyn (`Microsoft.CodeAnalysis.CSharp`) moves from 4.11.0 to 4.14.0, the last 4.x release, which

@@ -100,7 +100,8 @@ public static class RepositoryAnalyzer
         var summary = global.BuildSummary(typeCount: 0);
         var diagnoses = BuildDiagnoses(global.Flagged(), Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>());
         var severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
-        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + severityBreaches);
+        var meta = BuildMeta(options, counters, global.FileCount, global.GateBreaches + severityBreaches,
+            global.OmittedMethodDiagnoses());
         return new AnalysisReport(meta, summary, global.Offenders(),
             Array.Empty<TypeMetric>(), Array.Empty<NamespaceMetric>(), diagnoses, exceptions.Notices());
     }
@@ -165,11 +166,12 @@ public static class RepositoryAnalyzer
         var diagnoses = BuildDiagnoses(global.Flagged(), typeMetrics, namespaceMetrics);
         int severityBreaches = CountSeverityGateBreaches(diagnoses, options.FailOnSeverity);
         var meta = BuildMeta(options, counters, global.FileCount,
-            global.GateBreaches + typeGateBreaches + severityBreaches);
+            global.GateBreaches + typeGateBreaches + severityBreaches, global.OmittedMethodDiagnoses());
         return new AnalysisReport(meta, summary, global.Offenders(), typeMetrics, namespaceMetrics, diagnoses, exceptions.Notices());
     }
 
-    private static Meta BuildMeta(CliOptions options, Counters counters, int analyzed, int gateBreaches)
+    private static Meta BuildMeta(
+        CliOptions options, Counters counters, int analyzed, int gateBreaches, int methodDiagnosesOmitted)
         => new(
             "codemetrics",
             typeof(RepositoryAnalyzer).Assembly.GetName().Version?.ToString() ?? "0.0.0",
@@ -181,7 +183,8 @@ public static class RepositoryAnalyzer
             analyzed,
             counters.Duplicates,
             counters.ReadFailures,
-            gateBreaches);
+            gateBreaches,
+            methodDiagnosesOmitted);
 
     /// <summary>Method diagnoses come from the flagged set; type/namespace from the full (O(types)) lists.</summary>
     private static List<Diagnosis> BuildDiagnoses(
@@ -941,6 +944,8 @@ public static class RepositoryAnalyzer
         public int FileCount;
         public int TotalSloc;
         public int GateBreaches;
+        /// <summary>Every method that earns a diagnosis, including those the bounded pool then evicts.</summary>
+        public int DiagnosableMethods;
 
         private readonly TopN _byCyclomatic;
         private readonly TopN _byCognitive;
@@ -1003,7 +1008,11 @@ public static class RepositoryAnalyzer
             _byCyclomatic.Add(m);
             _byCognitive.Add(m);
             _byLowestMi.Add(m);
-            if (Diagnostics.ShouldFlag(m)) _flagged.Add(m);
+            if (Diagnostics.ShouldFlag(m))
+            {
+                _flagged.Add(m);
+                if (Diagnostics.ForMethod(m) is not null) DiagnosableMethods++;
+            }
             EvalGate(m);
         }
 
@@ -1035,11 +1044,19 @@ public static class RepositoryAnalyzer
             FileCount += other.FileCount;
             TotalSloc += other.TotalSloc;
             GateBreaches += other.GateBreaches;
+            DiagnosableMethods += other.DiagnosableMethods;
             foreach (var m in other._byCyclomatic.Items) _byCyclomatic.Add(m);
             foreach (var m in other._byCognitive.Items) _byCognitive.Add(m);
             foreach (var m in other._byLowestMi.Items) _byLowestMi.Add(m);
             foreach (var m in other._flagged.Items) _flagged.Add(m);
         }
+
+        /// <summary>
+        /// Method diagnoses that exist but are not reported because the candidate pool is bounded. The
+        /// report states this number so a count that stops at the pool size is not read as the total.
+        /// </summary>
+        public int OmittedMethodDiagnoses()
+            => DiagnosableMethods - _flagged.Items.Count(m => Diagnostics.ForMethod(m) is not null);
 
         public List<MethodMetric> Flagged() => _flagged.Items
             .OrderByDescending(m => Diagnostics.MethodSeverity(m))

@@ -875,4 +875,27 @@ public class AnalyzerTests
         Assert.True(t.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {t.Lcom4}");
         Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "ExternalAdapter");
     }
+
+    // ---- the bounded diagnosis pool reports what it leaves out ----
+
+    private static string DeepMethods(int count) =>
+        "namespace N;\npublic class Deep\n{\n" + string.Concat(Enumerable.Range(0, count).Select(i =>
+            $"    public void M{i}(int x) {{ if (x > 0) {{ if (x > 1) {{ if (x > 2) {{ if (x > 3) {{ System.Console.WriteLine(x); }} }} }} }} }}\n"))
+        + "}\n";
+    [Fact]
+    public void MetaCountsMethodDiagnosesBeyondTheCandidatePool()
+    {
+        // 60 deeply nested methods, a candidate pool of max(50, --top 50) = 50.
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = DeepMethods(60) });
+        Assert.Equal(50, r.Diagnoses.Count(d => d.Kind == "deep-nesting"));
+        Assert.Equal(10, r.Meta.MethodDiagnosesOmitted);
+    }
+
+    [Fact]
+    public void MetaReportsNoOmittedDiagnosesWhenThePoolHoldsThemAll()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = DeepMethods(5) });
+        Assert.Equal(5, r.Diagnoses.Count(d => d.Kind == "deep-nesting"));
+        Assert.Equal(0, r.Meta.MethodDiagnosesOmitted);
+    }
 }
