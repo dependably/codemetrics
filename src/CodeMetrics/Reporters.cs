@@ -79,7 +79,7 @@ public static class ConsoleReporter
 
         NamespaceTable(result.Namespaces, top);
 
-        SummarySection(result.Diagnoses, s.Types, meta.GateBreaches);
+        SummarySection(result.Diagnoses, s.Types, meta.GateBreaches, meta.MethodDiagnosesOmitted);
     }
 
     /// <summary>
@@ -87,7 +87,8 @@ public static class ConsoleReporter
     /// types, plus a note when a `--fail-on` gate was tripped. Counts come from the (severity-ranked)
     /// diagnosis list already rendered above.
     /// </summary>
-    private static void SummarySection(IReadOnlyList<Diagnosis> diagnoses, int types, int gateBreaches)
+    private static void SummarySection(
+        IReadOnlyList<Diagnosis> diagnoses, int types, int gateBreaches, int methodDiagnosesOmitted)
     {
         Line('=');
         Console.WriteLine("SUMMARY");
@@ -105,6 +106,10 @@ public static class ConsoleReporter
         parts.Add($"{low} low");
 
         Console.WriteLine($"  {diagnoses.Count} diagnoses ({string.Join(", ", parts)}) across {types} types");
+        if (methodDiagnosesOmitted > 0)
+            Console.WriteLine(
+                $"  {methodDiagnosesOmitted} more method-level diagnoses not listed " +
+                "(only the worst methods are kept; raise --top to list more)");
         if (gateBreaches > 0)
             Console.WriteLine($"  {gateBreaches} finding(s) tripped the --fail-on gate");
         Console.WriteLine();

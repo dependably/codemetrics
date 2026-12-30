@@ -108,7 +108,11 @@ public sealed record Meta(
     int FilesAnalyzed,
     int DuplicatesSkipped,
     int ReadFailures,
-    int GateBreaches);
+    int GateBreaches,
+    // Appended (JSON-stable): method-level diagnoses left out because the analyzer keeps only the worst
+    // max(50, --top) methods as diagnosis candidates. Non-zero means `findings` and the per-severity
+    // counts are a floor for method-level problems, not the total.
+    int MethodDiagnosesOmitted = 0);
 
 /// <summary>
 /// What the analyzer returns for in-memory consumption (the console report). It holds bounded data
