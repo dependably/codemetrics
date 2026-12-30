@@ -135,7 +135,8 @@ The pipeline is parallel and streaming, across six cooperating pieces:
    for the console - it deliberately does **not** hold the full method list.
    **`MethodMetric.File`/`TypeMetric.File` are stored repo-relative to the analysis root** (via
    `RepositoryAnalyzer.RelativePath`), so `extra.metrics.*[].File` in the JSON is portable across
-   checkouts; the Finding `location` was already `Path.GetFileName`-reduced and is unchanged. This
+   checkouts, and a Finding `location` carries the same repo-relative path (a bare file name is
+   ambiguous in a repository with several files of the same name). This
    is also why `IsExcluded`/`IsTestContext` match the **repo-relative** path - a `/test/` or
    `/packages/` segment in an ancestor directory above the root no longer suppresses the whole repo.
 5. **`Diagnostics.cs`** - the interpretation layer. Pure functions: per-metric severity bands

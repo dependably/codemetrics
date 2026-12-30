@@ -369,4 +369,21 @@ public class DiagnosticsTests
     [InlineData("BlobStore", "class", 4, false)]
     public void LooksLikeDataTypeClassifies(string name, string kind, int methods, bool expected)
         => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
+
+    // ---- locations and details are stable across machines ----
+
+    [Fact]
+    public void MethodDiagnosisLocationKeepsTheRelativePath()
+    {
+        var d = Diagnostics.ForMethod(Method(file: "src/Orders/C.cs", nesting: 4));
+        Assert.Equal("src/Orders/C.cs:1", d!.Location);
+    }
+
+    [Fact]
+    public void TypeDiagnosisLocationKeepsTheRelativePath()
+    {
+        var t = Type(file: "src/Orders/C.cs", children: 6, wmc: 25) with { StartLine = 12 };
+        var d = Assert.Single(Diagnostics.ForType(t), x => x.Kind == "fragile-base");
+        Assert.Equal("src/Orders/C.cs:12", d.Location);
+    }
 }

@@ -681,4 +681,34 @@ public class AppTests : IDisposable
             File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
+
+    // ---- locations are paths relative to the analysis root ----
+
+    [Fact]
+    public void ConsoleLocationsCarryTheRelativePath()
+    {
+        WriteSrc("sub/dir/src.cs", RichSource);
+
+        var (code, outp, _) = Run(_dir);
+
+        Assert.Equal(0, code);
+        // The bare file name is ambiguous in a repository with several files of the same name.
+        Assert.Contains("sub/dir/src.cs:", Section(outp, "DIAGNOSES", "METHODS BY CYCLOMATIC COMPLEXITY"));
+        Assert.Contains("sub/dir/src.cs:", Section(outp, "METHODS BY CYCLOMATIC COMPLEXITY", "METHODS BY COGNITIVE COMPLEXITY"));
+    }
+
+    [Fact]
+    public void JsonFindingLocationCarriesTheRelativePath()
+    {
+        WriteSrc("sub/dir/src.cs", RichSource);
+        var json = Path.Combine(_dir, "out.json");
+
+        var (code, _, _) = Run(_dir, "--json", json);
+
+        Assert.Equal(0, code);
+        using var doc = JsonDocument.Parse(File.ReadAllText(json));
+        var finding = doc.RootElement.GetProperty("findings").EnumerateArray()
+            .First(f => f.GetProperty("ruleId").GetString() == "deep-nesting");
+        Assert.Equal("sub/dir/src.cs", finding.GetProperty("location").GetProperty("file").GetString());
+    }
 }
