@@ -369,4 +369,24 @@ public class DiagnosticsTests
     [InlineData("BlobStore", "class", 4, false)]
     public void LooksLikeDataTypeClassifies(string name, string kind, int methods, bool expected)
         => Assert.Equal(expected, Diagnostics.LooksLikeDataType(name, kind, methods));
+
+    [Fact]
+    public void DiagnosisDetailUsesDecimalPointUnderCommaDecimalCulture()
+    {
+        var old = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+        try
+        {
+            // The detail text is part of the JSON output; it used to read "MI 18,7" / "D 1,00" here.
+            var method = Diagnostics.ForMethod(Method(cyclomatic: 30, cognitive: 30, mi: 18.7));
+            Assert.Contains("MI 18.7", method!.Detail);
+            var ns = Diagnostics.ForNamespace(Namespace());
+            Assert.Contains("D 1.00", ns!.Detail);
+            Assert.Contains("abstractness 0.00", ns.Detail);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = old;
+        }
+    }
 }
