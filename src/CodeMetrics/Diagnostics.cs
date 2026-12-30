@@ -375,6 +375,9 @@ public static class Diagnostics
     private static Diagnosis? HubDiagnosis(TypeMetric t, string loc, bool isGodClass, bool isLowCohesion)
     {
         const int HubCouplingFloor = 20, HubWmcCeiling = 50;
+        // An interface wires nothing: its fan-out is the parameter and return types of the contract it
+        // declares (a typed HTTP client with one method per endpoint), not a facade to keep thin.
+        if (t.Kind.Equals("interface", StringComparison.OrdinalIgnoreCase)) return null;
         if (isGodClass || isLowCohesion
             || t.InRepoCoupling < HubCouplingFloor || t.WeightedMethods >= HubWmcCeiling) return null;
         return new Diagnosis("hub", "Hub / high fan-out",
@@ -392,23 +395,33 @@ public static class Diagnostics
         "Options", "Option", "Config", "Configuration", "Settings", "Setting",
         "Dto", "Dtos", "Request", "Response", "Model", "Models", "Record",
         "Validator", "Args", "Parameters", "Params", "Poco", "Constants",
+        // Value vocabularies and error types: enumeration classes (the class-based enum pattern) and
+        // exceptions are concrete by nature and exist to be referenced from everywhere.
+        "Enum", "Enums", "Enumeration", "Exception",
     };
 
     /// <summary>
     /// True when a type is shaped like a data holder rather than a logic type: an enum, a type with no
-    /// methods (a pure POCO / positional record), or a type whose name carries a data-bag suffix
+    /// methods besides its constructors (a pure POCO / positional record - a constructor only fills the
+    /// data in, it is not behavior), or a type whose name carries a data-bag suffix
     /// (Options/Config/Settings/Dto/Request/Response/Model/Record/Validator/...). Used to recognize an
     /// options/DTO namespace, which is *supposed* to be concrete and depended on - so it must not be
     /// flagged as architectural rigidity ("introduce abstractions to invert dependencies" is anti-advice
     /// for a config-POCO bag). Deliberately narrow: a single logic-bearing type in a namespace makes it
     /// not data-only, so genuine rigid namespaces (services/controllers/infrastructure) are unaffected.
+    /// <paramref name="methodCount"/> excludes constructors. <paramref name="baseTypeName"/> is the simple
+    /// name of the base class, if any: a type derived from <c>Enumeration</c> or <c>Exception</c> is a
+    /// value or an error whatever it is itself called.
     /// </summary>
-    public static bool LooksLikeDataType(string name, string kind, int methodCount)
+    public static bool LooksLikeDataType(string name, string kind, int methodCount, string? baseTypeName = null)
     {
         if (kind.Equals("enum", StringComparison.OrdinalIgnoreCase)) return true;
         if (methodCount == 0) return true; // no behavior - a pure data holder
-        return DataTypeSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal));
+        return HasDataSuffix(name) || (baseTypeName is not null && HasDataSuffix(baseTypeName));
     }
+
+    private static bool HasDataSuffix(string name)
+        => DataTypeSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal));
 
     /// <summary>Namespace-level conclusion, or null. Skips test namespaces and phantom tiny namespaces.</summary>
     public static Diagnosis? ForNamespace(NamespaceMetric n)
