@@ -211,7 +211,8 @@ today.
   non-primitive referenced types (incl. external, `SpecialType.None`); `InRepoCoupling` and the
   namespace afferent/efferent graph (`edgesFrom`) are the in-repo subset (`ReferencedKeys`
   intersected with `inRepo`). The in-repo number is the actionable one; diagnoses key off it.
-- **LCOM4** is union-find over methods connected when they share a field/property or call each
+- **LCOM4** is union-find over methods connected when they share a field/property (their own, or an
+  instance field/property inherited from a base class the compilation resolves) or call each
   other; result is the connected-component count (1 = cohesive).
 - **File filtering** (`IsExcluded`) skips `bin/`, `obj/`, `.git/`, generated files, and the
   `DefaultExcludes` dir list (`.claude/` worktrees, `node_modules`, `packages`, ...) plus any

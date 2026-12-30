@@ -7,6 +7,12 @@ All notable changes to codemetrics are documented here. The format follows
 
 ### Changed
 
+- **LCOM4 counts inherited state.** Two methods that use the same instance field or property of a
+  base class are now connected, exactly as they would be by a field of their own. Inherited methods
+  and static members are not counted. A C# 12 primary-constructor parameter used by two methods
+  connects them the same way - it is the injected dependency a field would otherwise hold. LCOM4
+  can only go down for a type as a result; the golden values in `AnalyzerTests` did not change
+  because none of them exercised a base class or a primary constructor.
 - Roslyn (`Microsoft.CodeAnalysis.CSharp`) moves from 4.11.0 to 4.14.0, the last 4.x release, which
   brings the finished C# 13 parser and its fixes. No metric definition or golden value changed.
 

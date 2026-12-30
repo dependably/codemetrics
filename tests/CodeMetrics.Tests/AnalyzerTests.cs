@@ -875,4 +875,77 @@ public class AnalyzerTests
         Assert.True(t.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {t.Lcom4}");
         Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "ExternalAdapter");
     }
+
+    // ---- LCOM4 counts inherited state as shared state ----
+
+    private const string InheritedMembers = """
+        namespace N;
+        public class Base
+        {
+            protected int State;
+            protected int Limit { get; set; }
+            protected static int Shared;
+            protected int Send(int x) => x;
+        }
+        public class UsesField : Base
+        {
+            public int Read() => State;
+            public void Write() { State = 1; }
+            public int Unrelated() => 3;
+        }
+        public class UsesProperty : Base
+        {
+            public int Read() => Limit;
+            public void Write() { Limit = 1; }
+        }
+        public class UsesStaticOrMethod : Base
+        {
+            public int A() => Shared;
+            public int B() => Shared;
+            public int C(int x) => Send(x);
+            public int D(int x) => Send(x);
+        }
+        """;
+    [Fact]
+    public void Lcom4UnionsMethodsThroughInheritedField()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InheritedMembers });
+        // Read & Write share the inherited State (before: each was its own component, LCOM4 3);
+        // Unrelated touches nothing => 2.
+        Assert.Equal(2, TypeNamed(r, "UsesField").Lcom4);
+    }
+
+    [Fact]
+    public void Lcom4UnionsMethodsThroughInheritedProperty()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InheritedMembers });
+        Assert.Equal(1, TypeNamed(r, "UsesProperty").Lcom4); // before: 2
+    }
+
+    [Fact]
+    public void Lcom4IgnoresInheritedStaticsAndInheritedMethods()
+    {
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = InheritedMembers });
+        // A static is not instance state, and calling the same base-class helper does not make two
+        // methods belong together - all four stay separate.
+        Assert.Equal(4, TypeNamed(r, "UsesStaticOrMethod").Lcom4);
+    }
+
+    [Fact]
+    public void Lcom4UnionsMethodsThroughPrimaryConstructorParameter()
+    {
+        const string source = """
+            namespace N;
+            public class Handler(int dependency)
+            {
+                public int A() => dependency;
+                public int B() => dependency + 1;
+                public int Unrelated() => 3;
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = source });
+        // A & B share the captured primary-constructor parameter, as they would a field holding it
+        // (before: 3 - the parameter is counted as a field but was not a shared member).
+        Assert.Equal(2, TypeNamed(r, "Handler").Lcom4);
+    }
 }
