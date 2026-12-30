@@ -491,6 +491,8 @@ public static class RepositoryAnalyzer
     private static void CollectLcom(
         TypeData data, TypeDeclarationSyntax node, SemanticModel model, INamedTypeSymbol self)
     {
+        var inherited = ResolvedBaseTypes(self);
+
         foreach (var member in node.Members)
         {
             SyntaxNode? body;
@@ -513,29 +515,64 @@ public static class RepositoryAnalyzer
             var entry = new LcomMethod(symbol);
             foreach (var n in body.DescendantNodes())
             {
-                var target = model.GetSymbolInfo(n).Symbol;
-                // Normalize every accessed member/callee to its OriginalDefinition before comparing the
-                // containing type and before recording the edge. Inside a generic class C<T> a member
-                // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
-                // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
-                // Helper<T>. Without this, member-sharing and self-call edges through generics were
-                // silently dropped, inflating LCOM4. The declared symbols indexed in Lcom4
-                // are original definitions, so we key edges the same way.
-                switch (target)
-                {
-                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType?.OriginalDefinition, self):
-                        entry.Members.Add(f.OriginalDefinition);
-                        break;
-                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType?.OriginalDefinition, self):
-                        entry.Members.Add(p.OriginalDefinition);
-                        break;
-                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType?.OriginalDefinition, self):
-                        entry.Calls.Add(callee.OriginalDefinition);
-                        break;
-                }
+                if (model.GetSymbolInfo(n).Symbol is { } target) RecordLcomTarget(entry, target, self, inherited);
             }
             data.LcomMethods.Add(entry);
         }
+    }
+
+    /// <summary>
+    /// Records what one referenced symbol means for a method's cohesion: a member of the type itself is a
+    /// shared member (field/property) or a call edge (method), and an inherited instance field or
+    /// property is shared state as well.
+    /// </summary>
+    private static void RecordLcomTarget(
+        LcomMethod entry, ISymbol target, INamedTypeSymbol self, HashSet<ISymbol> inherited)
+    {
+        if (target.ContainingType?.OriginalDefinition is not { } owner) return;
+
+        // Normalize every accessed member/callee to its OriginalDefinition before comparing the
+        // containing type and before recording the edge. Inside a generic class C<T> a member
+        // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
+        // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
+        // Helper<T>. Without this, member-sharing and self-call edges through generics were
+        // silently dropped, inflating LCOM4. The declared symbols indexed in Lcom4
+        // are original definitions, so we key edges the same way.
+        if (SymbolEqualityComparer.Default.Equals(owner, self))
+        {
+            if (target is IFieldSymbol or IPropertySymbol) entry.Members.Add(target.OriginalDefinition);
+            else if (target is IMethodSymbol) entry.Calls.Add(target.OriginalDefinition);
+            // A primary-constructor parameter used in a method is captured instance state - the same
+            // injected dependency a `private readonly` field would hold, and already counted as a field
+            // by PopulateDeclFacts. Two methods that use the same one share it.
+            else if (IsPrimaryConstructorParameter(target)) entry.Members.Add(target);
+            return;
+        }
+
+        // Inherited state is state too: two methods that both use a protected field or property of a
+        // base class are related by it exactly as they would be by a field of their own. Inherited
+        // methods are deliberately not counted - calling the same base helper (a controller's Ok())
+        // says nothing about whether two methods belong together.
+        if (target is IFieldSymbol or IPropertySymbol && !target.IsStatic && inherited.Contains(owner))
+            entry.Members.Add(target.OriginalDefinition);
+    }
+
+    /// <summary>True for a parameter of a C# 12 primary constructor (one declared on the type itself).</summary>
+    private static bool IsPrimaryConstructorParameter(ISymbol symbol)
+        => symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } ctor }
+           && ctor.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax);
+
+    /// <summary>
+    /// The base classes of <paramref name="type"/> the compilation can see, nearest first. An unresolved
+    /// base (a type from a package that is not referenced) exposes no members, so it is left out.
+    /// </summary>
+    private static HashSet<ISymbol> ResolvedBaseTypes(INamedTypeSymbol type)
+    {
+        var bases = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        for (var bt = type.BaseType; bt is not null; bt = bt.BaseType)
+            if (bt.TypeKind != TypeKind.Error)
+                bases.Add(bt.OriginalDefinition);
+        return bases;
     }
 
     // ---- Reduce: cross-type relationships computed once from the accumulated compact facts. ----
