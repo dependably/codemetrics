@@ -252,7 +252,9 @@ public static class ConsoleReporter
         Console.WriteLine();
     }
 
-    private static string Where(string file, int line) => $"{Path.GetFileName(file)}:{line}";
+    // The path relative to the analysis root, not the bare file name: a large repository has many
+    // files that share a name (Startup.cs, Program.cs), and only the path tells them apart.
+    private static string Where(string file, int line) => $"{file}:{line}";
 
     private static void Line(char c) => Console.WriteLine(new string(c, 64));
 }

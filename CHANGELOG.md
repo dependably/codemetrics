@@ -10,6 +10,12 @@ All notable changes to codemetrics are documented here. The format follows
 - Roslyn (`Microsoft.CodeAnalysis.CSharp`) moves from 4.11.0 to 4.14.0, the last 4.x release, which
   brings the finished C# 13 parser and its fixes. No metric definition or golden value changed.
 
+### Fixed
+
+- A finding's location is the path relative to the analysis root (`src/Orders/Startup.cs:40`), in the
+  console report and in the JSON `location.file`. It was the bare file name, which cannot be told
+  apart, or opened, in a repository with several files of the same name.
+
 ## [0.1.2] - 2026-08-13
 
 ### Added

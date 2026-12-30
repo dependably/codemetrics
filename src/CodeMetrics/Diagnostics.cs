@@ -166,7 +166,9 @@ public static class Diagnostics
     public static Diagnosis? ForMethod(MethodMetric m)
     {
         if (IsTestContext(m.File, m.Namespace, m.Type)) return null;
-        var loc = $"{System.IO.Path.GetFileName(m.File)}:{m.StartLine}";
+        // Root-relative path, not the bare file name: it is the JSON finding location and the key the
+        // reader jumps to, and file names repeat across a large repository.
+        var loc = $"{m.File}:{m.StartLine}";
         var subject = $"{m.Type}.{m.Name}";
 
         // Flat dispatch table: a high cyclomatic count driven by a big switch / switch-expression,
@@ -234,8 +236,8 @@ public static class Diagnostics
         if (IsTestContext(t.File, t.Namespace, t.Name)) yield break;
         // file:line locus (line 0 when the caller did not model a source location, e.g. unit tests).
         var loc = t.StartLine > 0
-            ? $"{System.IO.Path.GetFileName(t.File)}:{t.StartLine}"
-            : System.IO.Path.GetFileName(t.File);
+            ? $"{t.File}:{t.StartLine}"
+            : t.File;
 
         var godClass = GodClassDiagnosis(t, loc);
         if (godClass is not null) yield return godClass;
