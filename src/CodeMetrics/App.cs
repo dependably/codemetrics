@@ -57,6 +57,14 @@ public static class App
             return OperationalErrorExitCode; // bad input path is an operational error
         }
 
+        if (ResolveAnalysisRoot(options.Path) is not { } root)
+        {
+            Console.Error.WriteLine(
+                $"unsupported path: {options.Path} (expected a directory, a .cs file, a .csproj, or a .sln/.slnx)");
+            return OperationalErrorExitCode; // analyzing nothing and exiting 0 would read as a clean repo
+        }
+        options = options with { Path = root };
+
         // Shared `.dependably-check` config, discovered from the analysis target up to the repo root.
         // CLI options win: --fail-on overrides a config threshold for the same metric; --exclude adds
         // to the config's globs.
@@ -97,6 +105,27 @@ public static class App
             Console.Error.WriteLine($"gate: {report.Meta.GateBreaches} finding(s) breached --fail-on thresholds");
 
         return exitCode;
+    }
+
+    private static readonly string[] ProjectFileExtensions = { ".csproj", ".sln", ".slnx" };
+
+    /// <summary>
+    /// Maps the path argument to what the analyzer walks: a directory or a single <c>.cs</c> file is
+    /// used as given, and a project/solution file stands for the directory that contains it (the
+    /// sources of an SDK-style project live beside its <c>.csproj</c>, and a solution sits at the root
+    /// of the tree it describes). Returns null for any other file: the analyzer would discover no
+    /// sources for it and report an empty, clean-looking run.
+    /// </summary>
+    internal static string? ResolveAnalysisRoot(string path)
+    {
+        if (Directory.Exists(path)) return path;
+
+        var extension = Path.GetExtension(path);
+        if (extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) return path;
+        if (!ProjectFileExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)) return null;
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        return string.IsNullOrEmpty(directory) ? null : directory;
     }
 
     /// <summary>

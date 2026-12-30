@@ -10,6 +10,15 @@ All notable changes to codemetrics are documented here. The format follows
 - Roslyn (`Microsoft.CodeAnalysis.CSharp`) moves from 4.11.0 to 4.14.0, the last 4.x release, which
   brings the finished C# 13 parser and its fixes. No metric definition or golden value changed.
 
+### Fixed
+
+- A `.csproj`, `.sln` or `.slnx` path is now analyzed as the directory that contains it, as the README
+  has always said. It used to be accepted and then matched no source, so the run reported
+  `0 analyzed` and exited 0 - indistinguishable from a clean repository. Any other file that is not a
+  `.cs` file is now an error (`unsupported path`, exit 2) for the same reason.
+- A bare file name (`codemetrics Foo.cs`, run from the file's directory) is analyzed instead of
+  failing with `error: The path is empty`.
+
 ## [0.1.2] - 2026-08-13
 
 ### Added

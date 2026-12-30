@@ -24,7 +24,8 @@ codemetrics ./src --format json               # JSON on stdout
 codemetrics ./src --fail-on severity=high     # CI gate: exit 1 if any finding is >= high
 ```
 
-`<path>` is a file, directory, `.csproj`, or `.sln`. The human report lists the worst
+`<path>` is a directory or a `.cs` file; a `.csproj`, `.sln` or `.slnx` stands for the directory
+that contains it. The human report lists the worst
 methods, types, and namespaces by metric, followed by the interpreted diagnoses (god
 class, unmaintainable hotspot, low cohesion, ...) and a per-severity summary. Exit code
 is `0` (clean), `1` (a finding tripped the `--fail-on` gate), or `2` (usage error).

@@ -254,7 +254,8 @@ public static class CliArgs
         w.WriteLine("           [--no-semantic] [--max-degree N] [--no-dedup] [--exclude <glob>]");
         w.WriteLine("           [--fail-on <key>=<value>] [--config <file>] [--help] [--version]");
         w.WriteLine();
-        w.WriteLine("  <path>          directory or .cs file to analyze");
+        w.WriteLine("  <path>          directory or .cs file to analyze; a .csproj, .sln or .slnx");
+        w.WriteLine("                  stands for the directory that contains it");
         w.WriteLine("  --format        human (default) or json to stdout (shared finding schema v1)");
         w.WriteLine("  --json <file>   also write full results as json to <file>");
         w.WriteLine("  --top N         rows per console table (default 10)");
