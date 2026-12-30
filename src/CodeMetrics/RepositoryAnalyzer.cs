@@ -513,28 +513,38 @@ public static class RepositoryAnalyzer
             var entry = new LcomMethod(symbol);
             foreach (var n in body.DescendantNodes())
             {
-                var target = model.GetSymbolInfo(n).Symbol;
-                // Normalize every accessed member/callee to its OriginalDefinition before comparing the
-                // containing type and before recording the edge. Inside a generic class C<T> a member
-                // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
-                // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
-                // Helper<T>. Without this, member-sharing and self-call edges through generics were
-                // silently dropped, inflating LCOM4. The declared symbols indexed in Lcom4
-                // are original definitions, so we key edges the same way.
-                switch (target)
-                {
-                    case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType?.OriginalDefinition, self):
-                        entry.Members.Add(f.OriginalDefinition);
-                        break;
-                    case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType?.OriginalDefinition, self):
-                        entry.Members.Add(p.OriginalDefinition);
-                        break;
-                    case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType?.OriginalDefinition, self):
-                        entry.Calls.Add(callee.OriginalDefinition);
-                        break;
-                }
+                // A call whose arguments involve a type the compilation cannot see (an external package)
+                // can fail overload resolution: the call has no bound symbol, only candidates. They are
+                // still this call's targets, so the edge is kept rather than dropped.
+                var info = model.GetSymbolInfo(n);
+                if (info.Symbol is { } target) RecordLcomTarget(entry, target, self);
+                else foreach (var candidate in info.CandidateSymbols) RecordLcomTarget(entry, candidate, self);
             }
             data.LcomMethods.Add(entry);
+        }
+    }
+
+    /// <summary>Records one referenced symbol as a shared member or a call edge when the type itself declares it.</summary>
+    private static void RecordLcomTarget(LcomMethod entry, ISymbol target, INamedTypeSymbol self)
+    {
+        // Normalize every accessed member/callee to its OriginalDefinition before comparing the
+        // containing type and before recording the edge. Inside a generic class C<T> a member
+        // access or self-call surfaces as a *constructed* symbol (member of C<int>, or the
+        // constructed method Helper<int>), which is not Default-equal to the declared C<T> /
+        // Helper<T>. Without this, member-sharing and self-call edges through generics were
+        // silently dropped, inflating LCOM4. The declared symbols indexed in Lcom4
+        // are original definitions, so we key edges the same way.
+        switch (target)
+        {
+            case IFieldSymbol f when SymbolEqualityComparer.Default.Equals(f.ContainingType?.OriginalDefinition, self):
+                entry.Members.Add(f.OriginalDefinition);
+                break;
+            case IPropertySymbol p when SymbolEqualityComparer.Default.Equals(p.ContainingType?.OriginalDefinition, self):
+                entry.Members.Add(p.OriginalDefinition);
+                break;
+            case IMethodSymbol callee when SymbolEqualityComparer.Default.Equals(callee.ContainingType?.OriginalDefinition, self):
+                entry.Calls.Add(callee.OriginalDefinition);
+                break;
         }
     }
 

@@ -875,4 +875,23 @@ public class AnalyzerTests
         Assert.True(t.Lcom4 >= 8, $"precondition: LCOM4 should be high, was {t.Lcom4}");
         Assert.DoesNotContain(r.Diagnoses, d => d.Kind == "low-cohesion" && d.Subject == "ExternalAdapter");
     }
+
+    [Fact]
+    public void Lcom4KeepsCallEdgeWhenOverloadResolutionFails()
+    {
+        const string source = """
+            namespace N;
+            public class C
+            {
+                private int _a;
+                public void Entry(Missing value) { Helper(value); }
+                private void Helper(int x) { _a = x; }
+                private void Helper(string s) { _a = s.Length; }
+            }
+            """;
+        var r = TestSupport.Analyze(new Dictionary<string, string> { ["src.cs"] = source });
+        // `Missing` is not a type the compilation knows, so Helper(value) binds to neither overload and
+        // carries only candidates. Entry still calls Helper: one cluster (before: Entry stood apart, 2).
+        Assert.Equal(1, TypeNamed(r, "C").Lcom4);
+    }
 }
