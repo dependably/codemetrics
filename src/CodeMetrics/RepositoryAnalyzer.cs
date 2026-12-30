@@ -802,6 +802,9 @@ public static class RepositoryAnalyzer
     private static string RelativePath(string root, string file)
     {
         var baseDir = Directory.Exists(root) ? root : Path.GetDirectoryName(root) ?? root;
+        // A bare file name ("Foo.cs", run from the file's own directory) has an empty directory part,
+        // which GetRelativePath rejects: the base is then the current directory.
+        if (baseDir.Length == 0) baseDir = ".";
         return Path.GetRelativePath(baseDir, file).Replace('\\', '/');
     }
 

@@ -681,4 +681,55 @@ public class AppTests : IDisposable
             File.SetUnixFileMode(cfgPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
+
+    // ---- path argument: a project or solution file stands for its directory ----
+
+    [Theory]
+    [InlineData("App.sln")]
+    [InlineData("App.slnx")]
+    [InlineData("App.csproj")]
+    public void ProjectOrSolutionPathAnalyzesItsDirectory(string fileName)
+    {
+        WriteSrc("src/c.cs", "class C { void M() { } }");
+        var project = WriteSrc(fileName, "");
+
+        var (code, outp, _) = Run(project);
+
+        Assert.Equal(0, code);
+        // Before: the file was accepted, no source was discovered and the run reported "0 analyzed".
+        Assert.Contains("1 analyzed", outp);
+    }
+
+    [Fact]
+    public void UnsupportedFilePathReturns2()
+    {
+        var notes = WriteSrc("notes.txt", "not source");
+
+        var (code, _, err) = Run(notes);
+
+        Assert.Equal(2, code);
+        Assert.Contains("unsupported path", err);
+    }
+
+    [Fact]
+    public void BareFileNameInTheCurrentDirectoryIsAnalyzed()
+    {
+        WriteSrc("c.cs", "class C { void M() { } }");
+        var old = Directory.GetCurrentDirectory();
+        Directory.SetCurrentDirectory(_dir);
+        try
+        {
+            // "c.cs" has no directory part; resolving paths against it used to fail with
+            // "The path is empty" and exit 2.
+            var (code, outp, err) = Run("c.cs");
+
+            Assert.Equal("", err);
+            Assert.Equal(0, code);
+            Assert.Contains("1 analyzed", outp);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(old);
+        }
+    }
 }
